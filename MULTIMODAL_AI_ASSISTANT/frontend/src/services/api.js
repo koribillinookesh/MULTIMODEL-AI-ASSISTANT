@@ -1,4 +1,4 @@
-const API = 'http://127.0.0.1:8000'
+const API = (import.meta.env.VITE_API_URL || 'https://multimodel-ai-assistant.onrender.com').replace(/\/+$/, '')
 
 export async function analyzeFile(file, question) {
   const form = new FormData()
