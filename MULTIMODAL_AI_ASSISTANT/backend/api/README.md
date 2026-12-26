@@ -1,0 +1,1 @@
+# API module\nThe initial API routes are defined in backend/main.py. Routes can be split into this package as the project grows.\n

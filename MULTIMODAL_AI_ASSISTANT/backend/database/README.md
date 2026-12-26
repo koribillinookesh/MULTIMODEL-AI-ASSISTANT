@@ -1,0 +1,1 @@
+# Database module\nReserved for conversation history and uploaded-file metadata in a later phase.\n

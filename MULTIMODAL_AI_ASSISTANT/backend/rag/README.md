@@ -1,0 +1,1 @@
+# RAG module\nReserved for the next development phase: chunking, embeddings, vector search and retrieval-grounded answers. The starter version does not claim to have persistent RAG enabled yet.\n
