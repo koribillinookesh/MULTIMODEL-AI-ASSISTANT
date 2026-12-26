@@ -43,7 +43,7 @@ async def ask_text(text, question, kind):
     client = get_client()
     prompt = f"You are the Document Analysis Agent. Analyze this {kind} and answer the user's question.\\n\\nQuestion: {question}\\n\\nContent:\\n{text[:60000]}"
     response = client.models.generate_content(
-        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         contents=prompt
     )
     return response.text or "The model returned an empty response."

@@ -19,7 +19,7 @@ User question: {question}
 Give a clear, accurate answer. If information is not visible or available, say so.
 Use headings or bullet points when helpful."""
     response = client.models.generate_content(
-        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         contents=[uploaded, prompt],
     )
     return response.text or "The model returned an empty response."
@@ -29,7 +29,7 @@ def generate_text(prompt):
     """Use Gemini to turn user instructions/source notes into polished output content."""
     client = get_client()
     response = client.models.generate_content(
-        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         contents=prompt
     )
     return response.text or "The model returned an empty response."
