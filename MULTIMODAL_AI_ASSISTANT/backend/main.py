@@ -1,24 +1,30 @@
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pathlib import Path
 from dotenv import load_dotenv
-import uuid, shutil, os, json, re, csv, io
-from datetime import datetime
+from pydantic import BaseModel
+from typing import List, Optional
+from datetime import datetime, timedelta
+import uuid, shutil, os, json, re, csv, io, random
+import bcrypt
+from jose import jwt
+from sqlalchemy import create_engine, Column, Integer, String, DateTime
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import sessionmaker
 
 from agents.supervisor import analyze_upload
 from generators.files import create_artifact, generate_custom_docx
 from agents.gemini_client import generate_text
 from agents.chat_agent import answer_general_query
-from fastapi import Header
+from agents.offline_analyzer import analyze_offline
 from database import (
-    init_db, create_user, login_user, get_user_by_token,
+    init_db, get_user_by_token,
     save_file_history, list_file_history, delete_file_history,
     create_chat_session, list_chat_sessions, get_chat_messages,
     add_chat_message, delete_chat_session,
     get_user_profile, save_user_profile,
 )
-from agents.offline_analyzer import analyze_offline
 
 load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent
@@ -32,26 +38,182 @@ app = FastAPI(
     version="2.0.0",
     description="Analyze multimodal inputs and generate downloadable documents, spreadsheets, audio."
 )
-init_db()
+
+# 1. Database Connection (Supabase PostgreSQL via Render Environment Variable)
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    DATABASE_URL = "sqlite:///./local_temp.db"  # Local testing kosam
+
+engine = create_engine(DATABASE_URL)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+# 2. User Table Model (Secure Auth + Password Reset + Login Tracking)
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String, unique=True, index=True, nullable=False)
+    hashed_password = Column(String, nullable=False)
+    reset_otp = Column(String, nullable=True)
+    otp_expiry = Column(DateTime, nullable=True)
+    last_login = Column(DateTime, default=datetime.utcnow)
+
+Base.metadata.create_all(bind=engine)
+init_db()  # Existing chat/file history tables kosam
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+# 3. CORS Security (strictly mee live frontend URL)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "https://multimodel-ai-assistant-1.onrender.com",
+        "http://localhost:5173",
+        "http://localhost:3000",
+    ],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-ALLOWED = {".png",".jpg",".jpeg",".webp",".gif",".mp4",".mov",".avi",".mp3",".wav",
-           ".m4a",".ogg",".pdf",".docx",".xlsx",".xls",".csv",".txt"}
+# 4. JWT Settings
+SECRET_KEY = os.getenv("JWT_SECRET", "change-this-to-a-long-random-secret-key")
+ALGORITHM = "HS256"
+
+# 5. Auth Schemas
+class AuthRequest(BaseModel):
+    email: str
+    password: str
+
+class ForgotRequest(BaseModel):
+    email: str
+
+class ResetRequest(BaseModel):
+    email: str
+    otp: str
+    new_password: str
+
+# Allowed file extensions
+ALLOWED = {
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".avi",
+    ".mp3", ".wav", ".m4a", ".ogg", ".pdf", ".docx", ".xlsx", ".xls",
+    ".csv", ".txt"
+}
 
 @app.get("/")
 def home():
-    return {"message":"Multimodal AI Assistant API is running", "version":"2.0.0", "docs":"/docs"}
+    return {"message": "Multimodal AI Assistant API is running", "version": "2.0.0", "docs": "/docs"}
 
 @app.get("/health")
 def health():
-    return {"status":"ok"}
+    return {"status": "ok"}
 
+# --- SECURE AUTH ENDPOINTS ---
+@app.post("/api/signup")
+@app.post("/api/register")
+def register(req: AuthRequest, db=Depends(get_db)):
+    email = req.email.strip().lower()
+    if len(email) < 3 or len(req.password) < 4:
+        raise HTTPException(status_code=400, detail="Valid email/username and min 4 char password required.")
+    existing = db.query(User).filter(User.email == email).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="Account already exists.")
+    hashed = bcrypt.hashpw(req.password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    user = User(email=email, hashed_password=hashed)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    token = jwt.encode(
+        {"sub": user.email, "uid": user.id, "exp": datetime.utcnow() + timedelta(days=7)},
+        SECRET_KEY,
+        algorithm=ALGORITHM,
+    )
+    return {"message": "Account created successfully", "access_token": token, "token_type": "bearer", "email": user.email}
+
+@app.post("/api/login")
+def login(req: AuthRequest, db=Depends(get_db)):
+    email = req.email.strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if not user or not bcrypt.checkpw(req.password.encode("utf-8"), user.hashed_password.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    user.last_login = datetime.utcnow()
+    db.commit()
+
+    token = jwt.encode(
+        {"sub": user.email, "uid": user.id, "exp": datetime.utcnow() + timedelta(days=7)},
+        SECRET_KEY,
+        algorithm=ALGORITHM,
+    )
+    return {"access_token": token, "token_type": "bearer", "email": user.email}
+
+@app.post("/api/forgot-password")
+def forgot_password(req: ForgotRequest, db=Depends(get_db)):
+    email = req.email.strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    otp = str(random.randint(100000, 999999))
+    user.reset_otp = otp
+    user.otp_expiry = datetime.utcnow() + timedelta(minutes=15)
+    db.commit()
+
+    # Note: Production lo Gmail SMTP / Resend API tho ee OTP ni email pampandi.
+    return {"message": "OTP generated. Check your email.", "debug_otp": otp}
+
+@app.post("/api/reset-password")
+def reset_password(req: ResetRequest, db=Depends(get_db)):
+    email = req.email.strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if not user or user.reset_otp != req.otp or not user.otp_expiry or datetime.utcnow() > user.otp_expiry:
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+
+    user.hashed_password = bcrypt.hashpw(req.new_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    user.reset_otp = None
+    user.otp_expiry = None
+    db.commit()
+    return {"message": "Password reset successful"}
+
+@app.get("/api/admin/stats")
+def admin_stats(admin_email: str, db=Depends(get_db)):
+    if admin_email.strip().lower() != os.getenv("ADMIN_EMAIL", "your-email@gmail.com").strip().lower():
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    total_users = db.query(User).count()
+    today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    active_today = db.query(User).filter(User.last_login >= today).count()
+    return {
+        "total_registered_users": total_users,
+        "logged_in_today": active_today,
+    }
+
+# --- AUTH HELPER FOR HISTORY & PROFILE ---
+def require_user(authorization: str = Header(default=""), db=Depends(get_db)):
+    token = authorization.replace("Bearer ", "").strip()
+    if not token:
+        raise HTTPException(401, "Please login first.")
+    # First check new JWT token
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        email = payload.get("sub")
+        user = db.query(User).filter(User.email == email).first()
+        if user:
+            return {"id": user.id, "username": user.email, "email": user.email}
+    except Exception:
+        pass
+    # Fallback to old token if any existing session
+    old_user = get_user_by_token(token)
+    if old_user:
+        return old_user
+    raise HTTPException(401, "Invalid or expired session. Please login again.")
+
+# --- FILE ANALYZE & GENERATE ---
 @app.post("/api/analyze")
 async def analyze(file: UploadFile = File(...), question: str = Form("Describe and analyze this file.")):
     original = Path(file.filename or "upload").name
@@ -63,7 +225,7 @@ async def analyze(file: UploadFile = File(...), question: str = Form("Describe a
         with stored.open("wb") as out:
             shutil.copyfileobj(file.file, out)
         answer = await analyze_upload(stored, original, question or "Analyze this file.")
-        return {"filename":original, "file_type":suffix, "answer":answer}
+        return {"filename": original, "file_type": suffix, "answer": answer}
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
@@ -77,10 +239,9 @@ async def generate(
     output_type: str = Form(...),
     source_file: UploadFile | None = File(None)
 ):
-    """Generate a downloadable file. If a source file is supplied, analyze it first and use its content."""
     if not prompt.strip():
         raise HTTPException(400, "Please enter instructions for the output.")
-    allowed_outputs = {"xlsx","csv","docx","pdf","txt","html","audio","image"}
+    allowed_outputs = {"xlsx", "csv", "docx", "pdf", "txt", "html", "audio", "image"}
     output_type = output_type.lower().strip()
     if output_type not in allowed_outputs:
         raise HTTPException(400, "Unsupported output type.")
@@ -95,10 +256,11 @@ async def generate(
             temp = UPLOAD_DIR / f"{uuid.uuid4().hex}_{name}"
             with temp.open("wb") as out:
                 shutil.copyfileobj(source_file.file, out)
-            analysis = await analyze_upload(temp, name, "Extract all useful information and data from this file. Preserve numbers, dates, names and table structure. " + prompt)
+            analysis = await analyze_upload(
+                temp, name,
+                "Extract all useful information and data from this file. Preserve numbers, dates, names and table structure. " + prompt
+            )
             context = f"USER INSTRUCTIONS:\n{prompt}\n\nEXTRACTED SOURCE INFORMATION:\n{analysis}"
-        # Convert instructions and any extracted source information into actual content.
-        # This is what makes text-only generation and source-to-new-file generation useful.
         content_prompt = (
             "You are an assistant preparing content for a downloadable file. "
             "Follow the user's request. Use the source information when supplied. "
@@ -109,8 +271,12 @@ async def generate(
         )
         content = generate_text(content_prompt)
         result = create_artifact(content, output_type, OUTPUT_DIR)
-        return {"message":"Generated successfully", "filename":result.name,
-                "download_url":f"/api/download/{result.name}", "output_type":output_type}
+        return {
+            "message": "Generated successfully",
+            "filename": result.name,
+            "download_url": f"/api/download/{result.name}",
+            "output_type": output_type,
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -121,24 +287,19 @@ async def generate(
 
 @app.get("/api/download/{filename}")
 def download(filename: str):
-    # Prevent path traversal: only serve a file directly inside generated/.
     safe_name = Path(filename).name
     path = OUTPUT_DIR / safe_name
     if not path.is_file():
         raise HTTPException(404, "Generated file not found. Generate it again.")
     return FileResponse(path, filename=safe_name)
 
-
-from pydantic import BaseModel
-from typing import List, Optional
-
+# --- CHAT ---
 class ChatRequest(BaseModel):
     prompt: str
     history: Optional[List[dict]] = []
 
 @app.post("/api/chat")
 async def chat_endpoint(req: ChatRequest):
-    """Separate AI Chatbot API (ChatGPT / Gemini style - No files required)."""
     if not req.prompt or not req.prompt.strip():
         raise HTTPException(400, "Prompt cannot be empty.")
     try:
@@ -149,7 +310,7 @@ async def chat_endpoint(req: ChatRequest):
     except Exception as e:
         raise HTTPException(500, f"Chat failed: {e}")
 
-
+# --- CUSTOM DOCX & CONVERT TEXT ---
 class CustomDocRequest(BaseModel):
     title: str = "My Document"
     content: str
@@ -160,7 +321,6 @@ class CustomDocRequest(BaseModel):
 
 @app.post("/api/export-custom-doc")
 async def export_custom_doc(req: CustomDocRequest):
-    """Generate and return a custom-styled Word (.docx) document."""
     if not req.content or not req.content.strip():
         raise HTTPException(400, "Content cannot be empty.")
     try:
@@ -182,13 +342,13 @@ async def export_custom_doc(req: CustomDocRequest):
         )
     except Exception as e:
         raise HTTPException(500, f"Document export failed: {e}")
+
 class ConvertTextRequest(BaseModel):
     text: str
     output_type: str = "pdf"
 
 @app.post("/api/convert-text")
 async def convert_text_endpoint(req: ConvertTextRequest):
-    """Convert any existing text (like an AI Analysis answer) directly into any output format."""
     if not req.text or not req.text.strip():
         raise HTTPException(400, "No text provided to convert.")
     allowed_outputs = {"xlsx", "csv", "docx", "pdf", "txt", "html", "audio", "image"}
@@ -206,34 +366,7 @@ async def convert_text_endpoint(req: ConvertTextRequest):
     except Exception as e:
         raise HTTPException(500, f"Conversion failed: {e}")
 
-def require_user(authorization: str = Header(default="")):
-    token = authorization.replace("Bearer ", "").strip()
-    user = get_user_by_token(token)
-    if not user:
-        raise HTTPException(401, "Please login first.")
-    return user
-
-class AuthRequest(BaseModel):
-    username: str
-    password: str
-@app.post("/api/signup")
-async def signup_endpoint(req: AuthRequest):
-    if len(req.username.strip()) < 3 or len(req.password) < 4:
-        raise HTTPException(400, "Username min 3 chars, password min 4 chars.")
-    try:
-        create_user(req.username, req.password)
-        return login_user(req.username, req.password)
-    except Exception:
-        raise HTTPException(400, "Username already exists.")
-
-@app.post("/api/login")
-async def login_endpoint(req: AuthRequest):
-    data = login_user(req.username, req.password)
-    if not data:
-        raise HTTPException(401, "Invalid username or password.")
-    return data
-
-# File Analyzer History Endpoints
+# --- FILE HISTORY ---
 class FileHistoryRequest(BaseModel):
     filename: str
     prompt: str
@@ -241,23 +374,20 @@ class FileHistoryRequest(BaseModel):
     mode: str = "online"
 
 @app.get("/api/file-history")
-async def get_file_history(authorization: str = Header(default="")):
-    user = require_user(authorization)
+async def get_file_history(user=Depends(require_user)):
     return {"items": list_file_history(user["id"])}
 
 @app.post("/api/file-history")
-async def post_file_history(req: FileHistoryRequest, authorization: str = Header(default="")):
-    user = require_user(authorization)
+async def post_file_history(req: FileHistoryRequest, user=Depends(require_user)):
     item_id = save_file_history(user["id"], req.filename, req.prompt, req.answer, req.mode)
     return {"id": item_id, "message": "Saved to history"}
 
 @app.delete("/api/file-history/{item_id}")
-async def remove_file_history(item_id: int, authorization: str = Header(default="")):
-    user = require_user(authorization)
+async def remove_file_history(item_id: int, user=Depends(require_user)):
     delete_file_history(user["id"], item_id)
     return {"message": "Deleted"}
 
-# Offline Analysis Endpoint
+# --- OFFLINE ANALYSIS ---
 @app.post("/api/analyze-offline")
 async def analyze_offline_endpoint(
     file: UploadFile = File(...),
@@ -274,7 +404,7 @@ async def analyze_offline_endpoint(
         if temp_path.exists():
             temp_path.unlink()
 
-# Chat History Endpoints
+# --- CHAT HISTORY ---
 class NewSessionRequest(BaseModel):
     title: str = "New Chat"
 
@@ -283,35 +413,32 @@ class SaveMessageRequest(BaseModel):
     content: str
 
 @app.get("/api/chat-sessions")
-async def get_sessions(authorization: str = Header(default="")):
-    user = require_user(authorization)
+async def get_sessions(user=Depends(require_user)):
     return {"sessions": list_chat_sessions(user["id"])}
 
 @app.post("/api/chat-sessions")
-async def new_session(req: NewSessionRequest, authorization: str = Header(default="")):
-    user = require_user(authorization)
+async def new_session(req: NewSessionRequest, user=Depends(require_user)):
     sid = create_chat_session(user["id"], req.title)
     return {"id": sid, "title": req.title}
 
 @app.get("/api/chat-sessions/{session_id}")
-async def read_session(session_id: int, authorization: str = Header(default="")):
-    user = require_user(authorization)
+async def read_session(session_id: int, user=Depends(require_user)):
     msgs = get_chat_messages(user["id"], session_id)
     if msgs is None:
         raise HTTPException(404, "Chat session not found")
     return {"messages": msgs}
 
 @app.post("/api/chat-sessions/{session_id}/messages")
-async def save_session_message(session_id: int, req: SaveMessageRequest, authorization: str = Header(default="")):
-    require_user(authorization)
+async def save_session_message(session_id: int, req: SaveMessageRequest, user=Depends(require_user)):
     add_chat_message(session_id, req.role, req.content)
     return {"message": "Saved"}
 
 @app.delete("/api/chat-sessions/{session_id}")
-async def remove_session(session_id: int, authorization: str = Header(default="")):
-    user = require_user(authorization)
+async def remove_session(session_id: int, user=Depends(require_user)):
     delete_chat_session(user["id"], session_id)
     return {"message": "Deleted"}
+
+# --- PROFILE ---
 class ProfileRequest(BaseModel):
     full_name: str = ""
     headline: str = ""
@@ -322,12 +449,10 @@ class ProfileRequest(BaseModel):
     linkedin_url: str = ""
 
 @app.get("/api/profile")
-async def read_profile(authorization: str = Header(default="")):
-    user = require_user(authorization)
+async def read_profile(user=Depends(require_user)):
     return {"username": user["username"], "profile": get_user_profile(user["id"])}
 
 @app.put("/api/profile")
-async def update_profile(req: ProfileRequest, authorization: str = Header(default="")):
-    user = require_user(authorization)
+async def update_profile(req: ProfileRequest, user=Depends(require_user)):
     save_user_profile(user["id"], req.model_dump())
     return {"message": "Profile updated", "profile": get_user_profile(user["id"])}

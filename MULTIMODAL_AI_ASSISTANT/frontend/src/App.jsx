@@ -27,20 +27,30 @@ export default function App() {
   }
 
   return (
-    <div>
+    <div style={{ minHeight: '100vh', width: '100%', overflowX: 'hidden' }}>
       <header
         style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          padding: '12px 20px',
+          padding: '10px 14px',
           background: '#0f172a',
           borderBottom: '1px solid #1e293b',
           flexWrap: 'wrap',
-          gap: '10px',
+          gap: '8px',
+          position: 'sticky',
+          top: 0,
+          zIndex: 40,
         }}
       >
-        <nav style={{ display: 'flex', gap: '10px' }}>
+        <nav
+          style={{
+            display: 'flex',
+            gap: '8px',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+          }}
+        >
           <button
             type="button"
             className={tab === 'analyzer' ? 'tab active' : 'tab'}
@@ -64,7 +74,7 @@ export default function App() {
           </button>
         </nav>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', color: '#e2e8f0', fontSize: '14px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#e2e8f0', fontSize: '13px' }}>
           <button
             type="button"
             onClick={() => setShowProfile(true)}
@@ -72,9 +82,13 @@ export default function App() {
               background: '#1e293b',
               color: '#e2e8f0',
               border: '1px solid #334155',
-              padding: '6px 12px',
+              padding: '6px 10px',
               borderRadius: '6px',
               cursor: 'pointer',
+              maxWidth: '180px',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
             }}
           >
             👤 {user} ▾
@@ -82,7 +96,7 @@ export default function App() {
         </div>
       </header>
 
-      <main style={{ padding: '16px' }}>
+      <main style={{ padding: '12px', width: '100%', boxSizing: 'border-box' }}>
         {tab === 'analyzer' && <Home />}
         {tab === 'chatbot' && <Chatbot onSendToEditor={sendToEditor} />}
         {tab === 'editor' && <DocEditor initialText={editorText} />}

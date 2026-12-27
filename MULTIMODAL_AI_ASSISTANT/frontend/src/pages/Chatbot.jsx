@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import {
   sendChatMessage,
   convertTextToFile,
@@ -32,8 +34,8 @@ function renderMessage(content) {
     i % 2 === 1 ? (
       <MermaidDiagram key={i} chart={part.trim()} />
     ) : (
-      <div key={i} style={{ whiteSpace: 'pre-wrap', lineHeight: 1.5, marginTop: '4px' }}>
-        {part}
+      <div key={i} style={{ lineHeight: 1.6, marginTop: '4px', overflowX: 'auto' }}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]}>{part}</ReactMarkdown>
       </div>
     )
   )
@@ -47,6 +49,18 @@ export default function Chatbot({ onSendToEditor }) {
   const [loading, setLoading] = useState(false)
   const [selectedFormat, setSelectedFormat] = useState('pdf')
   const [convertingIdx, setConvertingIdx] = useState(null)
+  const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 768)
+  const [showSidebar, setShowSidebar] = useState(() => window.innerWidth > 768)
+
+  useEffect(() => {
+    const handleResize = () => {
+      const mobile = window.innerWidth <= 768
+      setIsMobile(mobile)
+      if (!mobile) setShowSidebar(true)
+    }
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [])
 
   const loadSessions = async () => {
     const list = await fetchChatSessions()
@@ -60,12 +74,14 @@ export default function Chatbot({ onSendToEditor }) {
   const startNewChat = () => {
     setActiveSessionId(null)
     setMessages([defaultGreeting])
+    if (isMobile) setShowSidebar(false)
   }
 
   const openSession = async (sessionId) => {
     setActiveSessionId(sessionId)
     const msgs = await fetchChatMessages(sessionId)
     setMessages(msgs.length ? msgs : [defaultGreeting])
+    if (isMobile) setShowSidebar(false)
   }
 
   const handleSend = async (e) => {
@@ -123,92 +139,147 @@ export default function Chatbot({ onSendToEditor }) {
   }
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '250px 1fr', gap: '16px', alignItems: 'start' }}>
-      {/* Left Sidebar: Chat History */}
-      <aside
-        style={{
-          background: '#0f172a',
-          border: '1px solid #1e293b',
-          borderRadius: '10px',
-          padding: '12px',
-          minHeight: '75vh',
-        }}
-      >
+    <div
+      style={{
+        display: 'grid',
+        gridTemplateColumns: isMobile ? '1fr' : '250px 1fr',
+        gap: '16px',
+        alignItems: 'start',
+        width: '100%',
+      }}
+    >
+      {/* Mobile Sidebar Toggle Button */}
+      {isMobile && (
         <button
           type="button"
-          onClick={startNewChat}
+          onClick={() => setShowSidebar((prev) => !prev)}
           style={{
             width: '100%',
-            padding: '10px',
-            background: '#2563eb',
-            color: '#fff',
-            border: 'none',
-            borderRadius: '6px',
+            padding: '10px 12px',
+            background: '#1e293b',
+            color: '#e2e8f0',
+            border: '1px solid #334155',
+            borderRadius: '8px',
             cursor: 'pointer',
-            marginBottom: '12px',
             fontWeight: 600,
+            textAlign: 'left',
           }}
         >
-          + New Chat
+          {showSidebar ? '✕ Hide Chat History' : '☰ Show Chat History & Delete'}
         </button>
+      )}
 
-        <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '8px' }}>
-          Saved Chats
-        </div>
+      {/* Sidebar: Chat History */}
+      {showSidebar && (
+        <aside
+          style={{
+            background: '#0f172a',
+            border: '1px solid #1e293b',
+            borderRadius: '10px',
+            padding: '12px',
+            minHeight: isMobile ? 'auto' : '75vh',
+            width: '100%',
+            boxSizing: 'border-box',
+          }}
+        >
+          <button
+            type="button"
+            onClick={startNewChat}
+            style={{
+              width: '100%',
+              padding: '10px',
+              background: '#2563eb',
+              color: '#fff',
+              border: 'none',
+              borderRadius: '6px',
+              cursor: 'pointer',
+              marginBottom: '12px',
+              fontWeight: 600,
+            }}
+          >
+            + New Chat
+          </button>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '62vh', overflowY: 'auto' }}>
-          {sessions.length === 0 && (
-            <div style={{ color: '#64748b', fontSize: '13px' }}>No saved chats yet.</div>
-          )}
-          {sessions.map((s) => (
-            <div
-              key={s.id}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                borderRadius: '6px',
-                background: activeSessionId === s.id ? '#1d4ed8' : '#1e293b',
-                paddingRight: '6px',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => openSession(s.id)}
+          <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '8px' }}>
+            Saved Chats
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px',
+              maxHeight: isMobile ? '45vh' : '62vh',
+              overflowY: 'auto',
+            }}
+          >
+            {sessions.length === 0 && (
+              <div style={{ color: '#64748b', fontSize: '13px' }}>No saved chats yet.</div>
+            )}
+            {sessions.map((s) => (
+              <div
+                key={s.id}
                 style={{
-                  flex: 1,
-                  textAlign: 'left',
-                  padding: '8px 10px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '13px',
-                  color: '#e2e8f0',
-                  background: 'transparent',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  borderRadius: '6px',
+                  background: activeSessionId === s.id ? '#1d4ed8' : '#1e293b',
+                  padding: '2px 6px',
                 }}
               >
-                {s.title}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => openSession(s.id)}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    textAlign: 'left',
+                    padding: '8px 6px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: '13px',
+                    color: '#e2e8f0',
+                    background: 'transparent',
+                  }}
+                >
+                  {s.title}
+                </button>
 
-              <button
-                type="button"
-                title="Delete"
-                onClick={async (e) => {
-                  e.stopPropagation()
-                  await deleteChatSession(s.id)
-                  if (activeSessionId === s.id) startNewChat()
-                  loadSessions()
-                }}
-                style={{ background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', fontSize: 13 }}
-              >
-                🗑️
-              </button>
-            </div>
-          ))}
-        </div>
-      </aside>
+                <button
+                  type="button"
+                  title="Delete"
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    await deleteChatSession(s.id)
+                    if (activeSessionId === s.id) startNewChat()
+                    loadSessions()
+                  }}
+                  style={{
+                    flexShrink: 0,
+                    background: '#7f1d1d',
+                    border: 'none',
+                    borderRadius: '4px',
+                    padding: '5px 8px',
+                    color: '#fecaca',
+                    cursor: 'pointer',
+                    fontSize: '12px',
+                  }}
+                >
+                  🗑️
+                </button>
+              </div>
+            ))}
+          </div>
+        </aside>
+      )}
 
       {/* Right Main Panel */}
-      <div className="panel-card" style={{ margin: 0 }}>
+      <div className="panel-card" style={{ margin: 0, width: '100%', boxSizing: 'border-box' }}>
         <h2>AI Assistant</h2>
         <p style={{ color: '#9ca3af', fontSize: '14px', marginTop: 0 }}>
           Ask anything — get diagrams, structured info & download in any format.
