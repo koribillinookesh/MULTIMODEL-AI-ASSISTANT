@@ -2,6 +2,22 @@ from pathlib import Path
 from datetime import datetime
 import re, csv, io, os, textwrap
 
+def clean_markdown(text: str) -> str:
+    """Remove Markdown stars, headings, and backticks for clean output across all formats."""
+    if not text:
+        return ""
+    # 1. Headings (#, ##, ###) remove cheyadam
+    text = re.sub(r'^#{1,6}\s*', '', text, flags=re.MULTILINE)
+    # 2. Bold & Italic stars (**, *, __) remove cheyadam
+    text = text.replace('**', '').replace('__', '')
+    text = re.sub(r'(?<!\w)\*(?!\s)', '', text)
+    text = re.sub(r'(?<!\s)\*(?!\w)', '', text)
+    # 3. Bullet hyphens (- ) ni clean bullet symbol (• ) ga marchadam
+    text = re.sub(r'^\s*[-*]\s+', '• ', text, flags=re.MULTILINE)
+    # 4. Backticks (`) remove cheyadam
+    text = text.replace('`', '')
+    return text.strip()
+
 def safe_stem(text):
     stem = re.sub(r"[^A-Za-z0-9_-]+", "_", text.strip()[:42]).strip("_")
     return stem or "ai_generated"
@@ -18,6 +34,9 @@ def _rows_from_text(text):
     return [["Section", "Information"], *[[f"Item {i+1}", line] for i, line in enumerate(lines)]]
 
 def create_artifact(text, kind, outdir):
+    # Anni formats (PDF, DOCX, XLSX, CSV, TXT, HTML, MP3, PNG, MP4) kosam okate sari clean
+    text = clean_markdown(text)
+
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -52,10 +71,7 @@ def create_artifact(text, kind, outdir):
         doc.add_heading("AI Generated Document", 0)
         for para in text.splitlines():
             if para.strip():
-                if para.strip().startswith("#"):
-                    doc.add_heading(para.strip("# ").strip(), level=1)
-                else:
-                    doc.add_paragraph(para)
+                doc.add_paragraph(para)
         path = outdir / f"{stem}.docx"; doc.save(path); return path
     if kind == "pdf":
         import fitz
@@ -166,6 +182,7 @@ def generate_custom_docx(
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from pathlib import Path
 
+    content = clean_markdown(content)
     doc = Document()
 
     if title:
