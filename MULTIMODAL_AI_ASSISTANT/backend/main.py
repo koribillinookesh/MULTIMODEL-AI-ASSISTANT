@@ -87,9 +87,10 @@ app.add_middleware(
 SECRET_KEY = os.getenv("JWT_SECRET", "change-this-to-a-long-random-secret-key")
 ALGORITHM = "HS256"
 
-# 5. Auth Schemas
+# 5. Auth Schemas (Accepts both email and username)
 class AuthRequest(BaseModel):
-    email: str
+    email: Optional[str] = None
+    username: Optional[str] = None
     password: str
 
 class ForgotRequest(BaseModel):
@@ -119,12 +120,15 @@ def health():
 @app.post("/api/signup")
 @app.post("/api/register")
 def register(req: AuthRequest, db=Depends(get_db)):
-    email = req.email.strip().lower()
-    if len(email) < 3 or len(req.password) < 4:
-        raise HTTPException(status_code=400, detail="Valid email/username and min 4 char password required.")
+    raw_id = req.email or req.username or ""
+    email = raw_id.strip().lower()
+    if len(email) < 3:
+        raise HTTPException(status_code=400, detail="Please enter a valid email or username.")
+    if not req.password or len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
     existing = db.query(User).filter(User.email == email).first()
     if existing:
-        raise HTTPException(status_code=400, detail="Account already exists.")
+        raise HTTPException(status_code=400, detail="This account already exists. Please log in instead.")
     hashed = bcrypt.hashpw(req.password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
     user = User(email=email, hashed_password=hashed)
     db.add(user)
@@ -135,14 +139,22 @@ def register(req: AuthRequest, db=Depends(get_db)):
         SECRET_KEY,
         algorithm=ALGORITHM,
     )
-    return {"message": "Account created successfully", "access_token": token, "token_type": "bearer", "email": user.email}
+    return {
+        "message": "Account created successfully",
+        "access_token": token,
+        "token": token,
+        "token_type": "bearer",
+        "email": user.email,
+        "username": user.email,
+    }
 
 @app.post("/api/login")
 def login(req: AuthRequest, db=Depends(get_db)):
-    email = req.email.strip().lower()
+    raw_id = req.email or req.username or ""
+    email = raw_id.strip().lower()
     user = db.query(User).filter(User.email == email).first()
     if not user or not bcrypt.checkpw(req.password.encode("utf-8"), user.hashed_password.encode("utf-8")):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
+        raise HTTPException(status_code=401, detail="Invalid email/username or password.")
 
     user.last_login = datetime.utcnow()
     db.commit()
@@ -152,7 +164,13 @@ def login(req: AuthRequest, db=Depends(get_db)):
         SECRET_KEY,
         algorithm=ALGORITHM,
     )
-    return {"access_token": token, "token_type": "bearer", "email": user.email}
+    return {
+        "access_token": token,
+        "token": token,
+        "token_type": "bearer",
+        "email": user.email,
+        "username": user.email,
+    }
 
 @app.post("/api/forgot-password")
 def forgot_password(req: ForgotRequest, db=Depends(get_db)):

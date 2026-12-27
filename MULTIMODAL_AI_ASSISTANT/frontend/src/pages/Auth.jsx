@@ -11,14 +11,65 @@ export default function Auth({ onAuth }) {
   const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
+
+    // Rule 1: Password empty check
+    if (!password || !password.trim()) {
+      setError('Please enter your password.')
+      return
+    }
+
+    // Rule 2: Password length check (< 6 characters)
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters long.')
+      return
+    }
+
     setLoading(true)
     try {
       const data = isSignup
-        ? await signup(username, password)
-        : await login(username, password)
-      onAuth(data.username)
+        ? await signup(username.trim(), password)
+        : await login(username.trim(), password)
+
+      const token = data.token || data.access_token
+      if (token) {
+        localStorage.setItem('token', token)
+      }
+      const userDisplay = data.username || data.email || username.trim()
+      localStorage.setItem('username', userDisplay)
+      onAuth(userDisplay)
     } catch (err) {
-      setError(err.message)
+      const rawDetail =
+        err?.response?.data?.detail || err?.message || (typeof err === 'string' ? err : '')
+      const text = Array.isArray(rawDetail)
+        ? String(rawDetail[0]?.msg || '').toLowerCase()
+        : String(rawDetail).toLowerCase()
+
+      // Rule 4: Account already exists (Signup)
+      if (
+        isSignup &&
+        (text.includes('exist') || text.includes('already') || text.includes('registered'))
+      ) {
+        setError('This account already exists. Please log in instead.')
+      }
+      // Rule 3: Wrong password / Login failed
+      else if (
+        !isSignup &&
+        (text.includes('invalid') ||
+          text.includes('incorrect') ||
+          text.includes('wrong') ||
+          text.includes('401') ||
+          text.includes('not found'))
+      ) {
+        setError('Invalid email/username or password.')
+      }
+      // Rule 2 (if backend also rejects short password)
+      else if (text.includes('at least 6') || text.includes('too short')) {
+        setError('Password must be at least 6 characters long.')
+      }
+      // Rule 5: General / Unknown error
+      else {
+        setError('Something went wrong. Please try again.')
+      }
     } finally {
       setLoading(false)
     }
