@@ -252,7 +252,7 @@ export default function Auth({ onAuth }) {
 
           {/* Forgot Password Link (Only on Login) */}
           {mode === 'login' && (
-            <div style={{ textAlign: 'right', marginTop: -8, marginBottom: 14 }}>
+            <div style={{ textAlign: 'right', marginTop: 6, marginBottom: 16 }}>
               <button
                 type="button"
                 onClick={() => switchMode('forgot')}
@@ -260,10 +260,10 @@ export default function Auth({ onAuth }) {
                   background: 'none',
                   border: 'none',
                   color: '#e72744',
-                  fontSize: 13,
+                  fontSize: 13.5,
                   fontWeight: 600,
                   cursor: 'pointer',
-                  padding: 0,
+                  padding: '2px 0',
                 }}
               >
                 Forgot Password?
