@@ -7,8 +7,6 @@ from pydantic import BaseModel
 from typing import List, Optional
 from datetime import datetime, timedelta
 import uuid, shutil, os, json, re, csv, io, random
-import smtplib
-from email.message import EmailMessage
 import requests
 import bcrypt
 from jose import jwt
@@ -110,26 +108,34 @@ def normalize_identifier(value: str) -> tuple[str, str]:
     )
 
 def send_email_otp(to_email: str, otp: str):
-    smtp_email = (os.getenv("SMTP_EMAIL") or "").strip()
-    smtp_password = (os.getenv("SMTP_APP_PASSWORD") or "").strip()
-    if not smtp_email or not smtp_password:
+    api_key = (os.getenv("BREVO_API_KEY") or "").strip()
+    sender_email = (os.getenv("SMTP_EMAIL") or "").strip()
+    if not api_key or not sender_email:
         raise HTTPException(
             status_code=500,
-            detail="Email service is not configured on server (missing SMTP_EMAIL or SMTP_APP_PASSWORD)."
+            detail="Email service is not configured (missing BREVO_API_KEY or SMTP_EMAIL)."
         )
 
-    msg = EmailMessage()
-    msg["Subject"] = "Password Reset OTP - Multimodal AI Assistant"
-    msg["From"] = smtp_email
-    msg["To"] = to_email
-    msg.set_content(f"Your password reset OTP is: {otp}\n\nThis OTP is valid for 2 minutes. Do not share it with anyone.")
-
+    url = "https://api.brevo.com/v3/smtp/email"
+    headers = {
+        "accept": "application/json",
+        "api-key": api_key,
+        "content-type": "application/json",
+    }
+    payload = {
+        "sender": {"name": "Multimodal AI Assistant", "email": sender_email},
+        "to": [{"email": to_email}],
+        "subject": "Password Reset OTP - Multimodal AI Assistant",
+        "textContent": f"Your password reset OTP is: {otp}\n\nThis OTP is valid for 2 minutes. Do not share it with anyone.",
+    }
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
-            smtp.login(smtp_email, smtp_password)
-            smtp.send_message(msg)
+        res = requests.post(url, json=payload, headers=headers, timeout=10)
+        if res.status_code not in (200, 201, 202):
+            raise HTTPException(status_code=500, detail=f"Email API Error: {res.text}")
+    except HTTPException:
+        raise
     except Exception as e:
-        print("Email OTP Error:", repr(e))
+        print("Brevo Email Error:", repr(e))
         raise HTTPException(status_code=500, detail=f"Email OTP failed: {str(e)}")
 
 def send_sms_otp(phone: str, otp: str):
