@@ -110,10 +110,13 @@ def normalize_identifier(value: str) -> tuple[str, str]:
     )
 
 def send_email_otp(to_email: str, otp: str):
-    smtp_email = os.getenv("SMTP_EMAIL")
-    smtp_password = os.getenv("SMTP_APP_PASSWORD")  # Gmail 16-char App Password
+    smtp_email = (os.getenv("SMTP_EMAIL") or "").strip()
+    smtp_password = (os.getenv("SMTP_APP_PASSWORD") or "").strip()
     if not smtp_email or not smtp_password:
-        raise HTTPException(status_code=500, detail="Email service is not configured on server.")
+        raise HTTPException(
+            status_code=500,
+            detail="Email service is not configured on server (missing SMTP_EMAIL or SMTP_APP_PASSWORD)."
+        )
 
     msg = EmailMessage()
     msg["Subject"] = "Password Reset OTP - Multimodal AI Assistant"
@@ -121,15 +124,21 @@ def send_email_otp(to_email: str, otp: str):
     msg["To"] = to_email
     msg.set_content(f"Your password reset OTP is: {otp}\n\nThis OTP is valid for 2 minutes. Do not share it with anyone.")
 
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
-        smtp.login(smtp_email, smtp_password)
-        smtp.send_message(msg)
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as smtp:
+            smtp.login(smtp_email, smtp_password)
+            smtp.send_message(msg)
+    except Exception as e:
+        print("Email OTP Error:", repr(e))
+        raise HTTPException(status_code=500, detail=f"Email OTP failed: {str(e)}")
 
 def send_sms_otp(phone: str, otp: str):
-    # Example using Fast2SMS (India) - mee provider batti API URL/key marchukovachu
-    api_key = os.getenv("FAST2SMS_API_KEY")
+    api_key = (os.getenv("FAST2SMS_API_KEY") or "").strip()
     if not api_key:
-        raise HTTPException(status_code=500, detail="SMS service is not configured on server.")
+        raise HTTPException(
+            status_code=500,
+            detail="SMS service is not configured on server (missing FAST2SMS_API_KEY)."
+        )
 
     digits_only = re.sub(r"\D", "", phone)[-10:]  # Last 10 digits (Indian mobile)
     url = "https://www.fast2sms.com/dev/bulkV2"
@@ -142,9 +151,19 @@ def send_sms_otp(phone: str, otp: str):
         "authorization": api_key,
         "Content-Type": "application/json",
     }
-    res = requests.post(url, json=payload, headers=headers, timeout=10)
-    if res.status_code != 200:
-        raise HTTPException(status_code=500, detail="Failed to send SMS OTP. Please try again.")
+    try:
+        res = requests.post(url, json=payload, headers=headers, timeout=10)
+        data = res.json() if res.text else {}
+    except Exception as e:
+        print("SMS Connection Error:", repr(e))
+        raise HTTPException(status_code=500, detail=f"SMS connection error: {str(e)}")
+
+    if res.status_code != 200 or not data.get("return", False):
+        err_msg = data.get("message") or res.text or "Unknown SMS error"
+        if isinstance(err_msg, list):
+            err_msg = ", ".join(str(x) for x in err_msg)
+        print("Fast2SMS Error:", res.status_code, err_msg)
+        raise HTTPException(status_code=500, detail=f"SMS Error: {err_msg}")
 
 # 5. Auth Schemas (Strictly Email or Phone Number)
 class AuthRequest(BaseModel):
