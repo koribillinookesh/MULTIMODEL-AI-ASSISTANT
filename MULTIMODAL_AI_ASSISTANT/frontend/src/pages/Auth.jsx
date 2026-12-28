@@ -7,7 +7,7 @@ const API_BASE =
 export default function Auth({ onAuth }) {
   // mode: 'login' | 'signup' | 'forgot' | 'reset'
   const [mode, setMode] = useState('login')
-  const [username, setUsername] = useState('')
+  const [identifier, setIdentifier] = useState('') // Email ID or 10-digit Phone Number
   const [password, setPassword] = useState('')
   const [otp, setOtp] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -23,10 +23,28 @@ export default function Auth({ onAuth }) {
     setSuccessMsg('')
   }
 
+  const validateIdentifier = (raw) => {
+    const clean = raw.trim().toLowerCase()
+    const isValidEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean)
+    const digits = clean.replace(/\D/g, '')
+    const isValidPhone =
+      digits.length === 10 || (digits.length === 12 && digits.startsWith('91'))
+    if (isValidEmail) return { valid: true, value: clean }
+    if (isValidPhone) return { valid: true, value: digits.slice(-10) }
+    return { valid: false, value: clean }
+  }
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
     setSuccessMsg('')
+
+    const check = validateIdentifier(identifier)
+    if (!check.valid) {
+      setError('Please enter a valid Email ID or 10-digit Phone Number.')
+      return
+    }
+    const cleanId = check.value
 
     // --- LOGIN / SIGNUP ---
     if (mode === 'login' || mode === 'signup') {
@@ -43,15 +61,16 @@ export default function Auth({ onAuth }) {
       try {
         const data =
           mode === 'signup'
-            ? await signup(username.trim(), password)
-            : await login(username.trim(), password)
+            ? await signup(cleanId, password)
+            : await login(cleanId, password)
 
         const token = data.token || data.access_token
         if (token) {
           localStorage.setItem('token', token)
         }
-        const userDisplay = data.username || data.email || username.trim()
+        const userDisplay = data.email || data.username || cleanId
         localStorage.setItem('username', userDisplay)
+        localStorage.setItem('email', userDisplay)
         onAuth(userDisplay)
       } catch (err) {
         const rawDetail =
@@ -68,7 +87,7 @@ export default function Auth({ onAuth }) {
             text.includes('already') ||
             text.includes('registered'))
         ) {
-          setError('This account already exists. Please log in instead.')
+          setError('This Email / Phone Number is already registered. Please log in instead.')
         } else if (
           mode === 'login' &&
           (text.includes('invalid') ||
@@ -77,7 +96,7 @@ export default function Auth({ onAuth }) {
             text.includes('401') ||
             text.includes('not found'))
         ) {
-          setError('Invalid email/username or password.')
+          setError('Invalid Email/Phone Number or password.')
         } else if (text.includes('at least 6') || text.includes('too short')) {
           setError('Password must be at least 6 characters long.')
         } else {
@@ -89,30 +108,23 @@ export default function Auth({ onAuth }) {
       return
     }
 
-    // --- FORGOT PASSWORD (SEND OTP) ---
+    // --- FORGOT PASSWORD (SEND REAL EMAIL / SMS OTP) ---
     if (mode === 'forgot') {
-      if (!username.trim()) {
-        setError('Please enter your registered email or username.')
-        return
-      }
       setLoading(true)
       try {
         const res = await fetch(`${API_BASE}/api/forgot-password`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: username.trim() }),
+          body: JSON.stringify({ identifier: cleanId, email: cleanId }),
         })
         const data = await res.json()
         if (!res.ok) {
-          setError(data?.detail || 'User not found.')
+          setError(data?.detail || 'Account not found with this Email / Phone Number.')
           return
         }
-        // Backend ipudu testing kosam debug_otp return chestundi
-        if (data.debug_otp) {
-          setSuccessMsg(`OTP generated: ${data.debug_otp} (Enter this below)`)
-        } else {
-          setSuccessMsg('OTP sent! Please check your email.')
-        }
+        setSuccessMsg(
+          data.message || 'OTP sent successfully. Please check your Email / SMS.'
+        )
         setMode('reset')
       } catch {
         setError('Could not connect to server. Please try again.')
@@ -138,7 +150,8 @@ export default function Auth({ onAuth }) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            email: username.trim(),
+            identifier: cleanId,
+            email: cleanId,
             otp: otp.trim(),
             new_password: newPassword,
           }),
@@ -193,22 +206,22 @@ export default function Auth({ onAuth }) {
         </h1>
 
         <p className="auth-subtitle">
-          {mode === 'signup' && 'Create a new account to get started.'}
-          {mode === 'login' && 'Sign in with your username or email ID.'}
-          {mode === 'forgot' && 'Enter your email/username to get a reset OTP.'}
+          {mode === 'signup' && 'Create a new account with Email ID or Phone Number.'}
+          {mode === 'login' && 'Sign in with your Email ID or Phone Number.'}
+          {mode === 'forgot' && 'Enter your Email ID or Phone Number to receive an OTP.'}
           {mode === 'reset' && 'Enter the OTP and set your new password.'}
         </p>
 
         <form onSubmit={handleSubmit}>
-          {/* Username / Email */}
+          {/* Email ID / Phone Number */}
           <div className="auth-field">
-            <label htmlFor="auth-username">Username / Email ID</label>
+            <label htmlFor="auth-identifier">Email ID / Phone Number</label>
             <input
-              id="auth-username"
+              id="auth-identifier"
               type="text"
-              placeholder="Enter username or email ID"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              placeholder="Enter Email ID or 10-digit Phone Number"
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
               required
             />
           </div>
@@ -250,7 +263,7 @@ export default function Auth({ onAuth }) {
             </div>
           )}
 
-          {/* Forgot Password Link (Only on Login) */}
+          {/* Forgot Password Link (With Clean Gap) */}
           {mode === 'login' && (
             <div style={{ textAlign: 'right', marginTop: 6, marginBottom: 16 }}>
               <button

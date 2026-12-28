@@ -7,6 +7,9 @@ from pydantic import BaseModel
 from typing import List, Optional
 from datetime import datetime, timedelta
 import uuid, shutil, os, json, re, csv, io, random
+import smtplib
+from email.message import EmailMessage
+import requests
 import bcrypt
 from jose import jwt
 from sqlalchemy import create_engine, Column, Integer, String, DateTime
@@ -87,17 +90,70 @@ app.add_middleware(
 SECRET_KEY = os.getenv("JWT_SECRET", "change-this-to-a-long-random-secret-key")
 ALGORITHM = "HS256"
 
-# 5. Auth Schemas (Accepts both email and username)
+# --- EMAIL & SMS OTP HELPERS ---
+def normalize_identifier(value: str) -> tuple[str, str]:
+    """Returns (clean_value, 'email' | 'phone'). Rejects plain usernames."""
+    v = (value or "").strip().lower()
+    if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+        return v, "email"
+    digits = re.sub(r"\D", "", v)
+    if len(digits) == 10 or (len(digits) == 12 and digits.startswith("91")):
+        return digits[-10:], "phone"
+    raise HTTPException(
+        status_code=400,
+        detail="Please enter a valid Email ID or 10-digit Phone Number."
+    )
+
+def send_email_otp(to_email: str, otp: str):
+    smtp_email = os.getenv("SMTP_EMAIL")
+    smtp_password = os.getenv("SMTP_APP_PASSWORD")  # Gmail 16-char App Password
+    if not smtp_email or not smtp_password:
+        raise HTTPException(status_code=500, detail="Email service is not configured on server.")
+
+    msg = EmailMessage()
+    msg["Subject"] = "Password Reset OTP - Multimodal AI Assistant"
+    msg["From"] = smtp_email
+    msg["To"] = to_email
+    msg.set_content(f"Your password reset OTP is: {otp}\n\nThis OTP is valid for 5 minutes. Do not share it with anyone.")
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+        smtp.login(smtp_email, smtp_password)
+        smtp.send_message(msg)
+
+def send_sms_otp(phone: str, otp: str):
+    # Example using Fast2SMS (India) - mee provider batti API URL/key marchukovachu
+    api_key = os.getenv("FAST2SMS_API_KEY")
+    if not api_key:
+        raise HTTPException(status_code=500, detail="SMS service is not configured on server.")
+
+    digits_only = re.sub(r"\D", "", phone)[-10:]  # Last 10 digits (Indian mobile)
+    url = "https://www.fast2sms.com/dev/bulkV2"
+    payload = {
+        "route": "otp",
+        "variables_values": otp,
+        "numbers": digits_only,
+    }
+    headers = {
+        "authorization": api_key,
+        "Content-Type": "application/json",
+    }
+    res = requests.post(url, json=payload, headers=headers, timeout=10)
+    if res.status_code != 200:
+        raise HTTPException(status_code=500, detail="Failed to send SMS OTP. Please try again.")
+
+# 5. Auth Schemas (Strictly Email or Phone Number)
 class AuthRequest(BaseModel):
+    identifier: Optional[str] = None
     email: Optional[str] = None
-    username: Optional[str] = None
     password: str
 
 class ForgotRequest(BaseModel):
-    email: str
+    identifier: Optional[str] = None
+    email: Optional[str] = None
 
 class ResetRequest(BaseModel):
-    email: str
+    identifier: Optional[str] = None
+    email: Optional[str] = None
     otp: str
     new_password: str
 
@@ -120,17 +176,14 @@ def health():
 @app.post("/api/signup")
 @app.post("/api/register")
 def register(req: AuthRequest, db=Depends(get_db)):
-    raw_id = req.email or req.username or ""
-    email = raw_id.strip().lower()
-    if len(email) < 3:
-        raise HTTPException(status_code=400, detail="Please enter a valid email or username.")
+    clean_id, id_type = normalize_identifier(req.identifier or req.email or "")
     if not req.password or len(req.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
-    existing = db.query(User).filter(User.email == email).first()
+    existing = db.query(User).filter(User.email == clean_id).first()
     if existing:
-        raise HTTPException(status_code=400, detail="This account already exists. Please log in instead.")
+        raise HTTPException(status_code=400, detail="This Email / Phone Number is already registered.")
     hashed = bcrypt.hashpw(req.password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
-    user = User(email=email, hashed_password=hashed)
+    user = User(email=clean_id, hashed_password=hashed)
     db.add(user)
     db.commit()
     db.refresh(user)
@@ -146,15 +199,15 @@ def register(req: AuthRequest, db=Depends(get_db)):
         "token_type": "bearer",
         "email": user.email,
         "username": user.email,
+        "login_type": id_type,
     }
 
 @app.post("/api/login")
 def login(req: AuthRequest, db=Depends(get_db)):
-    raw_id = req.email or req.username or ""
-    email = raw_id.strip().lower()
-    user = db.query(User).filter(User.email == email).first()
+    clean_id, id_type = normalize_identifier(req.identifier or req.email or "")
+    user = db.query(User).filter(User.email == clean_id).first()
     if not user or not bcrypt.checkpw(req.password.encode("utf-8"), user.hashed_password.encode("utf-8")):
-        raise HTTPException(status_code=401, detail="Invalid email/username or password.")
+        raise HTTPException(status_code=401, detail="Invalid Email/Phone Number or password.")
 
     user.last_login = datetime.utcnow()
     db.commit()
@@ -170,35 +223,42 @@ def login(req: AuthRequest, db=Depends(get_db)):
         "token_type": "bearer",
         "email": user.email,
         "username": user.email,
+        "login_type": id_type,
     }
 
 @app.post("/api/forgot-password")
 def forgot_password(req: ForgotRequest, db=Depends(get_db)):
-    email = req.email.strip().lower()
-    user = db.query(User).filter(User.email == email).first()
+    clean_id, id_type = normalize_identifier(req.identifier or req.email or "")
+    user = db.query(User).filter(User.email == clean_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail="Account not found with this Email / Phone Number.")
 
     otp = str(random.randint(100000, 999999))
     user.reset_otp = otp
-    user.otp_expiry = datetime.utcnow() + timedelta(minutes=15)
+    user.otp_expiry = datetime.utcnow() + timedelta(minutes=5)
     db.commit()
 
-    # Note: Production lo Gmail SMTP / Resend API tho ee OTP ni email pampandi.
-    return {"message": "OTP generated. Check your email.", "debug_otp": otp}
+    if id_type == "email":
+        send_email_otp(clean_id, otp)
+        return {"message": "OTP sent to your registered Email ID."}
+    else:
+        send_sms_otp(clean_id, otp)
+        return {"message": "OTP sent to your registered Phone Number."}
 
 @app.post("/api/reset-password")
 def reset_password(req: ResetRequest, db=Depends(get_db)):
-    email = req.email.strip().lower()
-    user = db.query(User).filter(User.email == email).first()
-    if not user or user.reset_otp != req.otp or not user.otp_expiry or datetime.utcnow() > user.otp_expiry:
-        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+    clean_id, _ = normalize_identifier(req.identifier or req.email or "")
+    if not req.new_password or len(req.new_password) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters long.")
+    user = db.query(User).filter(User.email == clean_id).first()
+    if not user or user.reset_otp != req.otp.strip() or not user.otp_expiry or datetime.utcnow() > user.otp_expiry:
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
 
     user.hashed_password = bcrypt.hashpw(req.new_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
     user.reset_otp = None
     user.otp_expiry = None
     db.commit()
-    return {"message": "Password reset successful"}
+    return {"message": "Password reset successful. Please login with your new password."}
 
 @app.get("/api/admin/stats")
 def admin_stats(admin_email: str, db=Depends(get_db)):
