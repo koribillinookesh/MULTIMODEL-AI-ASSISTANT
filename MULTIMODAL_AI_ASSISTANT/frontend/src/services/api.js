@@ -21,7 +21,6 @@ export async function generateFile(prompt, outputType, sourceFile) {
   return { ...data, download_url: `${API}${data.download_url}` }
 }
 
-
 export async function sendChatMessage(prompt, history = []) {
   const res = await fetch(`${API}/api/chat`, {
     method: 'POST',
@@ -57,6 +56,7 @@ export async function downloadCustomDoc(payload) {
   a.remove()
   window.URL.revokeObjectURL(url)
 }
+
 export async function convertTextToFile(text, outputType) {
   const res = await fetch(`${API}/api/convert-text`, {
     method: 'POST',
@@ -67,34 +67,51 @@ export async function convertTextToFile(text, outputType) {
   if (!res.ok) throw new Error(data.detail || 'Conversion failed')
   return { ...data, download_url: `${API}${data.download_url}` }
 }
+
 export function getAuthHeaders() {
   const token = localStorage.getItem('token') || ''
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
-export async function signup(username, password) {
+export async function signup(identifier, password) {
+  const cleanId = String(identifier || '').trim()
   const res = await fetch(`${API}/api/signup`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({
+      identifier: cleanId,
+      email: cleanId,
+      password,
+    }),
   })
   const data = await res.json()
   if (!res.ok) throw new Error(data.detail || 'Signup failed')
-  localStorage.setItem('token', data.token)
-  localStorage.setItem('username', data.username)
+  const token = data.token || data.access_token
+  const userDisplay = data.email || data.username || cleanId
+  if (token) localStorage.setItem('token', token)
+  localStorage.setItem('username', userDisplay)
+  localStorage.setItem('email', userDisplay)
   return data
 }
 
-export async function login(username, password) {
+export async function login(identifier, password) {
+  const cleanId = String(identifier || '').trim()
   const res = await fetch(`${API}/api/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({
+      identifier: cleanId,
+      email: cleanId,
+      password,
+    }),
   })
   const data = await res.json()
   if (!res.ok) throw new Error(data.detail || 'Login failed')
-  localStorage.setItem('token', data.token)
-  localStorage.setItem('username', data.username)
+  const token = data.token || data.access_token
+  const userDisplay = data.email || data.username || cleanId
+  if (token) localStorage.setItem('token', token)
+  localStorage.setItem('username', userDisplay)
+  localStorage.setItem('email', userDisplay)
   return data
 }
 
@@ -150,6 +167,7 @@ export async function saveChatMessage(sessionId, role, content) {
     body: JSON.stringify({ role, content }),
   })
 }
+
 export async function deleteFileHistoryItem(id) {
   await fetch(`${API}/api/file-history/${id}`, {
     method: 'DELETE',
