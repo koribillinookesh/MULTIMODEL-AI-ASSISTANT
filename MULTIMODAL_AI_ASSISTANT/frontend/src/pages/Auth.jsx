@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { login, signup } from '../services/api'
 
 const API_BASE =
@@ -7,7 +7,7 @@ const API_BASE =
 export default function Auth({ onAuth }) {
   // mode: 'login' | 'signup' | 'forgot' | 'reset'
   const [mode, setMode] = useState('login')
-  const [identifier, setIdentifier] = useState('') // Email ID or 10-digit Phone Number
+  const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
   const [otp, setOtp] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -17,21 +17,77 @@ export default function Auth({ onAuth }) {
   const [successMsg, setSuccessMsg] = useState('')
   const [loading, setLoading] = useState(false)
 
+  // 2-minute (120 seconds) OTP countdown timer
+  const [timeLeft, setTimeLeft] = useState(0)
+
+  useEffect(() => {
+    if (mode !== 'reset' || timeLeft <= 0) return
+    const timer = setInterval(() => {
+      setTimeLeft((prev) => (prev > 0 ? prev - 1 : 0))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [mode, timeLeft])
+
+  const formatTime = (seconds) => {
+    const mins = String(Math.floor(seconds / 60)).padStart(2, '0')
+    const secs = String(seconds % 60).padStart(2, '0')
+    return `${mins}:${secs}`
+  }
+
   const switchMode = (nextMode) => {
     setMode(nextMode)
     setError('')
     setSuccessMsg('')
+    if (nextMode !== 'reset') setTimeLeft(0)
   }
 
   const validateIdentifier = (raw) => {
     const clean = raw.trim().toLowerCase()
-    const isValidEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean)
+    if (!clean) {
+      return { valid: false, error: 'Please enter your Email ID or 10-digit Phone Number.' }
+    }
+    if (clean.includes('@')) {
+      const isValidEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean)
+      if (!isValidEmail) {
+        return { valid: false, error: 'Invalid Email ID. Please enter a valid email (e.g., name@gmail.com).' }
+      }
+      return { valid: true, value: clean, type: 'email' }
+    }
     const digits = clean.replace(/\D/g, '')
     const isValidPhone =
       digits.length === 10 || (digits.length === 12 && digits.startsWith('91'))
-    if (isValidEmail) return { valid: true, value: clean }
-    if (isValidPhone) return { valid: true, value: digits.slice(-10) }
-    return { valid: false, value: clean }
+    if (!isValidPhone) {
+      return { valid: false, error: 'Invalid Phone Number. Please enter a valid 10-digit phone number.' }
+    }
+    return { valid: true, value: digits.slice(-10), type: 'phone' }
+  }
+
+  const sendOtpRequest = async (cleanId) => {
+    setLoading(true)
+    setError('')
+    setSuccessMsg('')
+    try {
+      const res = await fetch(`${API_BASE}/api/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: cleanId, email: cleanId }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setError(data?.detail || 'Could not send OTP. Please check your Email ID or Phone Number.')
+        return false
+      }
+      setSuccessMsg(data.message || 'OTP sent! Valid for 2 minutes.')
+      setOtp('')
+      setTimeLeft(120) // Start 2:00 timer
+      setMode('reset')
+      return true
+    } catch {
+      setError('Could not connect to server. Please try again.')
+      return false
+    } finally {
+      setLoading(false)
+    }
   }
 
   const handleSubmit = async (e) => {
@@ -41,7 +97,7 @@ export default function Auth({ onAuth }) {
 
     const check = validateIdentifier(identifier)
     if (!check.valid) {
-      setError('Please enter a valid Email ID or 10-digit Phone Number.')
+      setError(check.error)
       return
     }
     const cleanId = check.value
@@ -65,9 +121,7 @@ export default function Auth({ onAuth }) {
             : await login(cleanId, password)
 
         const token = data.token || data.access_token
-        if (token) {
-          localStorage.setItem('token', token)
-        }
+        if (token) localStorage.setItem('token', token)
         const userDisplay = data.email || data.username || cleanId
         localStorage.setItem('username', userDisplay)
         localStorage.setItem('email', userDisplay)
@@ -77,71 +131,35 @@ export default function Auth({ onAuth }) {
           err?.response?.data?.detail ||
           err?.message ||
           (typeof err === 'string' ? err : '')
-        const text = Array.isArray(rawDetail)
-          ? String(rawDetail[0]?.msg || '').toLowerCase()
-          : String(rawDetail).toLowerCase()
+        const cleanMsg = Array.isArray(rawDetail)
+          ? String(rawDetail[0]?.msg || '')
+          : String(rawDetail)
 
-        if (
-          mode === 'signup' &&
-          (text.includes('exist') ||
-            text.includes('already') ||
-            text.includes('registered'))
-        ) {
-          setError('This Email / Phone Number is already registered. Please log in instead.')
-        } else if (
-          mode === 'login' &&
-          (text.includes('invalid') ||
-            text.includes('incorrect') ||
-            text.includes('wrong') ||
-            text.includes('401') ||
-            text.includes('not found'))
-        ) {
-          setError('Invalid Email/Phone Number or password.')
-        } else if (text.includes('at least 6') || text.includes('too short')) {
-          setError('Password must be at least 6 characters long.')
-        } else {
-          setError('Something went wrong. Please try again.')
-        }
+        setError(cleanMsg || 'Something went wrong. Please try again.')
       } finally {
         setLoading(false)
       }
       return
     }
 
-    // --- FORGOT PASSWORD (SEND REAL EMAIL / SMS OTP) ---
+    // --- FORGOT PASSWORD ---
     if (mode === 'forgot') {
-      setLoading(true)
-      try {
-        const res = await fetch(`${API_BASE}/api/forgot-password`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identifier: cleanId, email: cleanId }),
-        })
-        const data = await res.json()
-        if (!res.ok) {
-          setError(data?.detail || 'Account not found with this Email / Phone Number.')
-          return
-        }
-        setSuccessMsg(
-          data.message || 'OTP sent successfully. Please check your Email / SMS.'
-        )
-        setMode('reset')
-      } catch {
-        setError('Could not connect to server. Please try again.')
-      } finally {
-        setLoading(false)
-      }
+      await sendOtpRequest(cleanId)
       return
     }
 
-    // --- RESET PASSWORD (VERIFY OTP + SAVE NEW PASSWORD) ---
+    // --- RESET PASSWORD ---
     if (mode === 'reset') {
-      if (!otp.trim()) {
+      if (timeLeft <= 0) {
+        setError('OTP expired! Please click "Resend OTP" to get a new one.')
+        return
+      }
+      if (!otp.trim() || otp.trim().length !== 6) {
         setError('Please enter the 6-digit OTP.')
         return
       }
       if (!newPassword || newPassword.length < 6) {
-        setError('Password must be at least 6 characters long.')
+        setError('New password must be at least 6 characters long.')
         return
       }
       setLoading(true)
@@ -165,9 +183,10 @@ export default function Auth({ onAuth }) {
         setPassword('')
         setOtp('')
         setNewPassword('')
+        setTimeLeft(0)
         setMode('login')
       } catch {
-        setError('Something went wrong. Please try again.')
+        setError('Could not connect to server. Please try again.')
       } finally {
         setLoading(false)
       }
@@ -209,11 +228,10 @@ export default function Auth({ onAuth }) {
           {mode === 'signup' && 'Create a new account with Email ID or Phone Number.'}
           {mode === 'login' && 'Sign in with your Email ID or Phone Number.'}
           {mode === 'forgot' && 'Enter your Email ID or Phone Number to receive an OTP.'}
-          {mode === 'reset' && 'Enter the OTP and set your new password.'}
+          {mode === 'reset' && 'Enter the 6-digit OTP and set your new password.'}
         </p>
 
         <form onSubmit={handleSubmit}>
-          {/* Email ID / Phone Number */}
           <div className="auth-field">
             <label htmlFor="auth-identifier">Email ID / Phone Number</label>
             <input
@@ -222,11 +240,11 @@ export default function Auth({ onAuth }) {
               placeholder="Enter Email ID or 10-digit Phone Number"
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
+              disabled={mode === 'reset'}
               required
             />
           </div>
 
-          {/* Password (Login & Signup) with Eye Toggle */}
           {(mode === 'login' || mode === 'signup') && (
             <div className="auth-field">
               <label htmlFor="auth-password">Password</label>
@@ -263,7 +281,6 @@ export default function Auth({ onAuth }) {
             </div>
           )}
 
-          {/* Forgot Password Link (With Clean Gap) */}
           {mode === 'login' && (
             <div style={{ textAlign: 'right', marginTop: 6, marginBottom: 16 }}>
               <button
@@ -284,19 +301,51 @@ export default function Auth({ onAuth }) {
             </div>
           )}
 
-          {/* Reset Password Fields */}
           {mode === 'reset' && (
             <>
               <div className="auth-field">
-                <label htmlFor="auth-otp">OTP Code</label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label htmlFor="auth-otp">OTP Code</label>
+                  <span
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      color: timeLeft > 0 ? '#2e7d32' : '#d32f2f',
+                    }}
+                  >
+                    {timeLeft > 0 ? `Expires in ${formatTime(timeLeft)}` : 'OTP Expired'}
+                  </span>
+                </div>
                 <input
                   id="auth-otp"
                   type="text"
+                  maxLength={6}
                   placeholder="Enter 6-digit OTP"
                   value={otp}
                   onChange={(e) => setOtp(e.target.value)}
                   required
                 />
+                <div style={{ textAlign: 'right', marginTop: 6 }}>
+                  <button
+                    type="button"
+                    disabled={timeLeft > 0 || loading}
+                    onClick={() => {
+                      const check = validateIdentifier(identifier)
+                      if (check.valid) sendOtpRequest(check.value)
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: timeLeft > 0 ? '#9e9e9e' : '#e72744',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: timeLeft > 0 ? 'not-allowed' : 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    {timeLeft > 0 ? `Resend OTP in ${formatTime(timeLeft)}` : 'Resend OTP'}
+                  </button>
+                </div>
               </div>
 
               <div className="auth-field">
@@ -314,9 +363,7 @@ export default function Auth({ onAuth }) {
                   <button
                     type="button"
                     onClick={() => setShowNewPassword(!showNewPassword)}
-                    aria-label={
-                      showNewPassword ? 'Hide password' : 'Show password'
-                    }
+                    aria-label={showNewPassword ? 'Hide password' : 'Show password'}
                     style={{
                       position: 'absolute',
                       right: 10,

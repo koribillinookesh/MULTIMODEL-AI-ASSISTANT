@@ -94,14 +94,19 @@ ALGORITHM = "HS256"
 def normalize_identifier(value: str) -> tuple[str, str]:
     """Returns (clean_value, 'email' | 'phone'). Rejects plain usernames."""
     v = (value or "").strip().lower()
-    if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
-        return v, "email"
+    if "@" in v:
+        if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+            return v, "email"
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid Email ID. Please enter a valid email (e.g., name@gmail.com)."
+        )
     digits = re.sub(r"\D", "", v)
     if len(digits) == 10 or (len(digits) == 12 and digits.startswith("91")):
         return digits[-10:], "phone"
     raise HTTPException(
         status_code=400,
-        detail="Please enter a valid Email ID or 10-digit Phone Number."
+        detail="Invalid Phone Number. Please enter a valid 10-digit phone number."
     )
 
 def send_email_otp(to_email: str, otp: str):
@@ -114,7 +119,7 @@ def send_email_otp(to_email: str, otp: str):
     msg["Subject"] = "Password Reset OTP - Multimodal AI Assistant"
     msg["From"] = smtp_email
     msg["To"] = to_email
-    msg.set_content(f"Your password reset OTP is: {otp}\n\nThis OTP is valid for 5 minutes. Do not share it with anyone.")
+    msg.set_content(f"Your password reset OTP is: {otp}\n\nThis OTP is valid for 2 minutes. Do not share it with anyone.")
 
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
         smtp.login(smtp_email, smtp_password)
@@ -181,7 +186,10 @@ def register(req: AuthRequest, db=Depends(get_db)):
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
     existing = db.query(User).filter(User.email == clean_id).first()
     if existing:
-        raise HTTPException(status_code=400, detail="This Email / Phone Number is already registered.")
+        if id_type == "email":
+            raise HTTPException(status_code=400, detail="This Email ID is already registered. Please log in instead.")
+        else:
+            raise HTTPException(status_code=400, detail="This Phone Number is already registered. Please log in instead.")
     hashed = bcrypt.hashpw(req.password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
     user = User(email=clean_id, hashed_password=hashed)
     db.add(user)
@@ -206,8 +214,14 @@ def register(req: AuthRequest, db=Depends(get_db)):
 def login(req: AuthRequest, db=Depends(get_db)):
     clean_id, id_type = normalize_identifier(req.identifier or req.email or "")
     user = db.query(User).filter(User.email == clean_id).first()
-    if not user or not bcrypt.checkpw(req.password.encode("utf-8"), user.hashed_password.encode("utf-8")):
-        raise HTTPException(status_code=401, detail="Invalid Email/Phone Number or password.")
+    if not user:
+        if id_type == "email":
+            raise HTTPException(status_code=404, detail="No account found with this Email ID.")
+        else:
+            raise HTTPException(status_code=404, detail="No account found with this Phone Number.")
+
+    if not bcrypt.checkpw(req.password.encode("utf-8"), user.hashed_password.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Incorrect password. Please try again.")
 
     user.last_login = datetime.utcnow()
     db.commit()
@@ -231,19 +245,22 @@ def forgot_password(req: ForgotRequest, db=Depends(get_db)):
     clean_id, id_type = normalize_identifier(req.identifier or req.email or "")
     user = db.query(User).filter(User.email == clean_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="Account not found with this Email / Phone Number.")
+        if id_type == "email":
+            raise HTTPException(status_code=404, detail="No account found with this Email ID.")
+        else:
+            raise HTTPException(status_code=404, detail="No account found with this Phone Number.")
 
     otp = str(random.randint(100000, 999999))
     user.reset_otp = otp
-    user.otp_expiry = datetime.utcnow() + timedelta(minutes=5)
+    user.otp_expiry = datetime.utcnow() + timedelta(minutes=2)  # 2-minute OTP expiry
     db.commit()
 
     if id_type == "email":
         send_email_otp(clean_id, otp)
-        return {"message": "OTP sent to your registered Email ID."}
+        return {"message": "OTP sent to your Email ID. Valid for 2 minutes."}
     else:
         send_sms_otp(clean_id, otp)
-        return {"message": "OTP sent to your registered Phone Number."}
+        return {"message": "OTP sent to your Phone Number. Valid for 2 minutes."}
 
 @app.post("/api/reset-password")
 def reset_password(req: ResetRequest, db=Depends(get_db)):
