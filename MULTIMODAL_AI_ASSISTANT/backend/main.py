@@ -47,7 +47,8 @@ if not DATABASE_URL:
 if DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
-engine = create_engine(DATABASE_URL)
+# Optimized connection pooling (avoids reconnect delay on Supabase)
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -215,7 +216,7 @@ def register(req: AuthRequest, db=Depends(get_db)):
             raise HTTPException(status_code=400, detail="This Email ID is already registered. Please log in instead.")
         else:
             raise HTTPException(status_code=400, detail="This Phone Number is already registered. Please log in instead.")
-    hashed = bcrypt.hashpw(req.password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    hashed = bcrypt.hashpw(req.password.encode("utf-8"), bcrypt.gensalt(rounds=10)).decode("utf-8")
     user = User(email=clean_id, hashed_password=hashed)
     db.add(user)
     db.commit()
@@ -296,7 +297,7 @@ def reset_password(req: ResetRequest, db=Depends(get_db)):
     if not user or user.reset_otp != req.otp.strip() or not user.otp_expiry or datetime.utcnow() > user.otp_expiry:
         raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
 
-    user.hashed_password = bcrypt.hashpw(req.new_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    user.hashed_password = bcrypt.hashpw(req.new_password.encode("utf-8"), bcrypt.gensalt(rounds=10)).decode("utf-8")
     user.reset_otp = None
     user.otp_expiry = None
     db.commit()
@@ -425,7 +426,9 @@ async def chat_endpoint(req: ChatRequest):
     if not req.prompt or not req.prompt.strip():
         raise HTTPException(400, "Prompt cannot be empty.")
     try:
-        reply = answer_general_query(req.prompt.strip(), req.history or [])
+        # Limit chat history to last 8 messages for faster Gemini responses
+        recent_history = (req.history or [])[-8:]
+        reply = answer_general_query(req.prompt.strip(), recent_history)
         return {"reply": reply}
     except ValueError as e:
         raise HTTPException(400, str(e))
