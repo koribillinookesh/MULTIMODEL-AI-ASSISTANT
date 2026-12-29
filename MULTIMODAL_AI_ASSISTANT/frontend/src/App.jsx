@@ -1,29 +1,78 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import Home from './pages/Home'
 import Chatbot from './pages/Chatbot'
 import DocEditor from './pages/DocEditor'
 import Auth from './pages/Auth'
 import ProfileModal from './components/ProfileModal'
 
+// AI Chatbot nunchi vache Markdown symbols (##, **, *, `) clean chese helper
+function stripMarkdown(text) {
+  return (text || '')
+    .replace(/^#{1,6}\s+/gm, '')     // ## headings remove
+    .replace(/\*\*(.*?)\*\*/g, '$1') // **bold** remove
+    .replace(/\*(.*?)\*/g, '$1')     // *italic* remove
+    .replace(/`{1,3}/g, '')          // backticks remove
+    .replace(/^>\s?/gm, '')          // blockquotes remove
+    .trim()
+}
+
 export default function App() {
   const [user, setUser] = useState(() => localStorage.getItem('username') || '')
+  const [displayName, setDisplayName] = useState(() => localStorage.getItem('displayName') || '')
   const [tab, setTab] = useState('analyzer')
   const [editorText, setEditorText] = useState('')
   const [showProfile, setShowProfile] = useState(false)
 
+  // Login ayina tarvatha saved profile name (Full Name / Username) fetch cheyadam
+  useEffect(() => {
+    const token = localStorage.getItem('token')
+    if (!user || !token) return
+
+    const apiBase = import.meta.env.VITE_API_URL || 'https://multimodel-ai-assistant-1.onrender.com'
+    fetch(`${apiBase}/api/profile`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const name = data?.profile?.full_name?.trim() || data?.profile?.username?.trim() || ''
+        if (name) {
+          setDisplayName(name)
+          localStorage.setItem('displayName', name)
+        }
+      })
+      .catch(() => {})
+  }, [user])
+
   const handleLogout = () => {
     localStorage.removeItem('token')
     localStorage.removeItem('username')
+    localStorage.removeItem('displayName')
     setUser('')
+    setDisplayName('')
   }
 
   const sendToEditor = (text) => {
-    setEditorText(text)
+    setEditorText(stripMarkdown(text))
     setTab('editor')
   }
 
+  const handleProfileUpdate = (profile) => {
+    const name = profile?.full_name?.trim() || profile?.username?.trim() || ''
+    if (name) {
+      setDisplayName(name)
+      localStorage.setItem('displayName', name)
+    }
+  }
+
   if (!user) {
-    return <Auth onAuth={(username) => setUser(username)} />
+    return (
+      <Auth
+        onAuth={(username) => {
+          setUser(username)
+          localStorage.setItem('username', username)
+        }}
+      />
+    )
   }
 
   return (
@@ -78,6 +127,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setShowProfile(true)}
+            title={user}
             style={{
               background: '#1e293b',
               color: '#e2e8f0',
@@ -91,7 +141,7 @@ export default function App() {
               whiteSpace: 'nowrap',
             }}
           >
-            👤 {user} ▾
+            👤 {displayName || user} ▾
           </button>
         </div>
       </header>
@@ -106,6 +156,7 @@ export default function App() {
         <ProfileModal
           username={user}
           onClose={() => setShowProfile(false)}
+          onProfileUpdate={handleProfileUpdate}
           onSwitchAccount={() => {
             setShowProfile(false)
             handleLogout()

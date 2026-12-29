@@ -33,7 +33,12 @@ export default function Home() {
   const [generated, setGenerated] = useState(null)
   const [convertKind, setConvertKind] = useState('pdf')
   const [converted, setConverted] = useState(null)
-  const [busy, setBusy] = useState(false)
+
+  // Separate loading states so clicking one button does not trigger the others
+  const [analyzing, setAnalyzing] = useState(false)
+  const [generating, setGenerating] = useState(false)
+  const [converting, setConverting] = useState(false)
+
   const [error, setError] = useState('')
   const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 768)
   const [showSidebar, setShowSidebar] = useState(() => window.innerWidth > 768)
@@ -59,47 +64,68 @@ export default function Home() {
 
   async function analyze(e) {
     e.preventDefault()
-    if (!file) return setError('Please upload a file first.')
-    setBusy(true); setError(''); setConverted(null)
+    if (!file) {
+      return setError('Please upload a file before clicking Analyze.')
+    }
+    if (!prompt.trim()) {
+      return setError('Please enter a prompt or question so the AI knows what to analyze.')
+    }
+    setAnalyzing(true)
+    setError('')
+    setConverted(null)
     try {
       const mode = offlineMode ? 'offline' : 'online'
       const r = offlineMode
-        ? await analyzeFileOffline(file, prompt)
-        : await analyzeFile(file, prompt)
+        ? await analyzeFileOffline(file, prompt.trim())
+        : await analyzeFile(file, prompt.trim())
       const text = r.answer || JSON.stringify(r, null, 2)
       setAnswer(text)
-      await saveFileHistory(file.name, prompt || 'Analyze file', text, mode)
+      await saveFileHistory(file.name, prompt.trim(), text, mode)
       loadHistory()
     } catch (err) {
-      setError(err.message)
+      setError(err.message || 'Analysis failed. Please try again.')
     } finally {
-      setBusy(false)
+      setAnalyzing(false)
     }
   }
 
   async function make(e) {
     e.preventDefault()
-    setBusy(true); setError(''); setGenerated(null)
+    if (!genPrompt.trim()) {
+      return setError('Please describe what the new file should contain before generating.')
+    }
+    setGenerating(true)
+    setError('')
+    setGenerated(null)
     try {
-      const r = await generateFile(genPrompt, outputKind, file)
+      // Combine user instructions with previous analysis result (when available)
+      const combinedPrompt = answer.trim()
+        ? `${genPrompt.trim()}\n\nPREVIOUS ANALYSIS RESULT:\n${answer.trim()}`
+        : genPrompt.trim()
+
+      const r = await generateFile(combinedPrompt, outputKind, file)
       setGenerated(r)
     } catch (err) {
-      setError(err.message)
+      setError(err.message || 'File generation failed. Please try again.')
     } finally {
-      setBusy(false)
+      setGenerating(false)
     }
   }
 
   async function convertAnswer() {
-    if (!answer.trim()) return
-    setBusy(true); setError(''); setConverted(null)
+    if (!answer.trim()) {
+      return setError('No analysis result available to convert. Please analyze a file first.')
+    }
+    setConverting(true)
+    setError('')
+    setConverted(null)
     try {
       const r = await convertTextToFile(answer, convertKind)
       setConverted(r)
     } catch (err) {
-      setError(err.message)
+      setError(err.message || 'Conversion failed. Please try again.')
     } finally {
-      setBusy(false)
+      setConverting(false)
     }
   }
 
@@ -154,6 +180,8 @@ export default function Home() {
               setPrompt('')
               setFile(null)
               setConverted(null)
+              setGenerated(null)
+              setError('')
               if (isMobile) setShowSidebar(false)
             }}
             style={{
@@ -205,6 +233,7 @@ export default function Home() {
                   onClick={() => {
                     setAnswer(item.answer)
                     setPrompt(item.prompt)
+                    setError('')
                     if (isMobile) setShowSidebar(false)
                   }}
                   style={{
@@ -276,8 +305,8 @@ export default function Home() {
             />
             Run in Offline Mode (No API / Internet required)
           </label>
-          <button type="submit" className="primary" disabled={busy}>
-            {busy ? 'Analyzing…' : '✦ Analyze file'}
+          <button type="submit" className="primary" disabled={analyzing}>
+            {analyzing ? 'Analyzing…' : '✦ Analyze file'}
           </button>
         </form>
 
@@ -294,8 +323,14 @@ export default function Home() {
               <select value={convertKind} onChange={(e) => setConvertKind(e.target.value)} style={{ flex: 1, minWidth: '180px' }}>
                 {outputTypes.map(([v, l]) => <option value={v} key={v}>{l}</option>)}
               </select>
-              <button type="button" className="primary" style={{ marginTop: 0, width: 'auto' }} disabled={busy} onClick={convertAnswer}>
-                {busy ? 'Converting…' : '✦ Convert this answer'}
+              <button
+                type="button"
+                className="primary"
+                style={{ marginTop: 0, width: 'auto' }}
+                disabled={converting}
+                onClick={convertAnswer}
+              >
+                {converting ? 'Converting…' : '✦ Convert this answer'}
               </button>
             </div>
             {converted && (
@@ -310,6 +345,11 @@ export default function Home() {
         <hr style={{ borderColor: '#1e293b', margin: '20px 0' }} />
 
         <h3>Generate a New File</h3>
+        <p style={{ fontSize: '12px', color: '#94a3b8', marginTop: '-4px', marginBottom: '10px' }}>
+          {answer
+            ? 'Your uploaded file and the analyzed result above will be combined automatically with your prompt.'
+            : 'Upload a file above or describe what you want in the new downloadable file.'}
+        </p>
         <form onSubmit={make} style={{ display: 'grid', gap: '10px' }}>
           <textarea
             rows={3}
@@ -320,8 +360,8 @@ export default function Home() {
           <select value={outputKind} onChange={(e) => setOutputKind(e.target.value)}>
             {outputTypes.map(([v, l]) => <option value={v} key={v}>{l}</option>)}
           </select>
-          <button type="submit" className="primary" disabled={busy}>
-            {busy ? 'Generating…' : '✦ Generate downloadable file'}
+          <button type="submit" className="primary" disabled={generating}>
+            {generating ? 'Generating…' : '✦ Generate downloadable file'}
           </button>
         </form>
         {generated && (

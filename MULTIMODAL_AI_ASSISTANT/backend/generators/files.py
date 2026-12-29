@@ -2,20 +2,23 @@ from pathlib import Path
 from datetime import datetime
 import re, csv, io, os, textwrap
 
-def clean_markdown(text: str) -> str:
-    """Remove Markdown stars, headings, and backticks for clean output across all formats."""
+def clean_markdown(text: str, pdf_safe: bool = False) -> str:
+    """Remove Markdown stars, headings, backticks, and blockquotes for clean output across all formats."""
     if not text:
         return ""
     # 1. Headings (#, ##, ###) remove cheyadam
     text = re.sub(r'^#{1,6}\s*', '', text, flags=re.MULTILINE)
-    # 2. Bold & Italic stars (**, *, __) remove cheyadam
+    # 2. Blockquote (>) remove cheyadam
+    text = re.sub(r'^>\s?', '', text, flags=re.MULTILINE)
+    # 3. Bold & Italic stars/underscores (**, *, __) remove cheyadam
     text = text.replace('**', '').replace('__', '')
     text = re.sub(r'(?<!\w)\*(?!\s)', '', text)
     text = re.sub(r'(?<!\s)\*(?!\w)', '', text)
-    # 3. Bullet hyphens (- ) ni clean bullet symbol (• ) ga marchadam
-    text = re.sub(r'^\s*[-*]\s+', '• ', text, flags=re.MULTILINE)
-    # 4. Backticks (`) remove cheyadam
-    text = text.replace('`', '')
+    # 4. Bullet hyphens/stars (- , * ) ni clean bullet ga marchadam
+    bullet = '- ' if pdf_safe else '• '
+    text = re.sub(r'^\s*[-*•●▪■◦‣]\s+', bullet, text, flags=re.MULTILINE)
+    # 5. Any leftover stray # or ` characters remove cheyadam
+    text = re.sub(r'[#`]+', '', text)
     return text.strip()
 
 def safe_stem(text):
@@ -34,14 +37,14 @@ def _rows_from_text(text):
     return [["Section", "Information"], *[[f"Item {i+1}", line] for i, line in enumerate(lines)]]
 
 def create_artifact(text, kind, outdir):
-    # Anni formats (PDF, DOCX, XLSX, CSV, TXT, HTML, MP3, PNG, MP4) kosam okate sari clean
-    text = clean_markdown(text)
+    # PDF ki Helvetica font safe bullets (- ), migatha formats ki clean bullets (• )
+    text = clean_markdown(text, pdf_safe=(kind == "pdf"))
 
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     stem = safe_stem(text[:55]) + "_" + stamp
-    if kind in {"xlsx","csv"}:
+    if kind in {"xlsx", "csv"}:
         rows = _rows_from_text(text)
         if kind == "csv":
             path = outdir / f"{stem}.csv"
@@ -49,11 +52,12 @@ def create_artifact(text, kind, outdir):
                 csv.writer(f).writerows(rows)
         else:
             from openpyxl import Workbook
-            from openpyxl.styles import Font, PatternFill, Alignment
+            from openpyxl.styles import Font, PatternFill
             wb = Workbook()
             ws = wb.active
             ws.title = "AI Output"
-            for row in rows: ws.append(row)
+            for row in rows:
+                ws.append(row)
             for cell in ws[1]:
                 cell.font = Font(bold=True, color="FFFFFF")
                 cell.fill = PatternFill("solid", fgColor="244A73")
@@ -72,7 +76,9 @@ def create_artifact(text, kind, outdir):
         for para in text.splitlines():
             if para.strip():
                 doc.add_paragraph(para)
-        path = outdir / f"{stem}.docx"; doc.save(path); return path
+        path = outdir / f"{stem}.docx"
+        doc.save(path)
+        return path
     if kind == "pdf":
         import fitz
         doc = fitz.open()
@@ -98,60 +104,72 @@ def create_artifact(text, kind, outdir):
         path = outdir / f"{stem}.pdf"
         doc.save(path)
         doc.close()
-        return path 
+        return path
     if kind == "txt":
-        path = outdir / f"{stem}.txt"; path.write_text(text, encoding="utf-8"); return path
+        path = outdir / f"{stem}.txt"
+        path.write_text(text, encoding="utf-8")
+        return path
     if kind == "html":
         from html import escape
         body = "".join(f"<p>{escape(line)}</p>" for line in text.splitlines() if line.strip())
         path = outdir / f"{stem}.html"
-        path.write_text("<!doctype html><html><meta charset='utf-8'><title>AI Report</title><body><h1>AI Generated Report</h1>"+body+"</body></html>", encoding="utf-8")
+        path.write_text(
+            "<!doctype html><html><meta charset='utf-8'><title>AI Report</title><body><h1>AI Generated Report</h1>" + body + "</body></html>",
+            encoding="utf-8"
+        )
         return path
     if kind == "audio":
-        # gTTS requires internet access at generation time.
         from gtts import gTTS
         path = outdir / f"{stem}.mp3"
         gTTS(text=text[:4500], lang="en").save(str(path))
         return path
     if kind == "image":
-        # Creates a designed text-card image from the supplied information (not photorealistic image synthesis).
         from PIL import Image, ImageDraw, ImageFont
-        W,H = 1200,900
-        im = Image.new("RGB",(W,H),(15,28,48))
+        W, H = 1200, 900
+        im = Image.new("RGB", (W, H), (15, 28, 48))
         d = ImageDraw.Draw(im)
         try:
-            titlefont=ImageFont.truetype("arial.ttf",44); bodyfont=ImageFont.truetype("arial.ttf",27)
-        except:
-            titlefont=ImageFont.load_default(); bodyfont=ImageFont.load_default()
-        d.rounded_rectangle((55,55,W-55,H-55), radius=28, outline=(80,160,220), width=4)
-        d.text((95,95),"AI GENERATED INFORMATION CARD",font=titlefont,fill=(100,210,255))
-        y=185
+            titlefont = ImageFont.truetype("arial.ttf", 44)
+            bodyfont = ImageFont.truetype("arial.ttf", 27)
+        except Exception:
+            titlefont = ImageFont.load_default()
+            bodyfont = ImageFont.load_default()
+        d.rounded_rectangle((55, 55, W-55, H-55), radius=28, outline=(80, 160, 220), width=4)
+        d.text((95, 95), "AI GENERATED INFORMATION CARD", font=titlefont, fill=(100, 210, 255))
+        y = 185
         for line in text.splitlines():
             for chunk in textwrap.wrap(line, width=62):
-                if y > 810: break
-                d.text((100,y),chunk,font=bodyfont,fill=(240,245,250)); y += 42
+                if y > 810:
+                    break
+                d.text((100, y), chunk, font=bodyfont, fill=(240, 245, 250))
+                y += 42
             y += 12
-        path=outdir/f"{stem}.png"; im.save(path); return path
+        path = outdir / f"{stem}.png"
+        im.save(path)
+        return path
     if kind == "video":
-        # Creates a simple narrated-style slideshow MP4; requires imageio-ffmpeg.
         import imageio.v2 as imageio
         import numpy as np
         from PIL import Image, ImageDraw, ImageFont
-        W,H=1280,720
-        try: font=ImageFont.truetype("arial.ttf",38)
-        except: font=ImageFont.load_default()
-        frames=[]
-        chunks=textwrap.wrap(text, width=58) or ["AI Generated Video"]
-        slides=[chunks[i:i+7] for i in range(0,len(chunks),7)] or [["AI Generated Video"]]
+        W, H = 1280, 720
+        try:
+            font = ImageFont.truetype("arial.ttf", 38)
+        except Exception:
+            font = ImageFont.load_default()
+        frames = []
+        chunks = textwrap.wrap(text, width=58) or ["AI Generated Video"]
+        slides = [chunks[i:i+7] for i in range(0, len(chunks), 7)] or [["AI Generated Video"]]
         for slide in slides:
-            im=Image.new("RGB",(W,H),(12,27,48)); d=ImageDraw.Draw(im)
-            d.text((70,55),"MULTIMODAL AI ASSISTANT",font=font,fill=(95,210,255))
-            y=160
+            im = Image.new("RGB", (W, H), (12, 27, 48))
+            d = ImageDraw.Draw(im)
+            d.text((70, 55), "MULTIMODAL AI ASSISTANT", font=font, fill=(95, 210, 255))
+            y = 160
             for line in slide:
-                d.text((80,y),line,font=font,fill=(245,248,255)); y+=65
-            arr=np.array(im)
+                d.text((80, y), line, font=font, fill=(245, 248, 255))
+                y += 65
+            arr = np.array(im)
             frames.extend([arr]*45)
-        path=outdir/f"{stem}.mp4"
+        path = outdir / f"{stem}.mp4"
         imageio.mimsave(path, frames, fps=15, codec="libx264")
         return path
     raise ValueError("Unsupported output type.")
@@ -180,8 +198,8 @@ def generate_custom_docx(
     from docx import Document
     from docx.shared import Pt, RGBColor
     from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from pathlib import Path
 
+    title = clean_markdown(title)
     content = clean_markdown(content)
     doc = Document()
 

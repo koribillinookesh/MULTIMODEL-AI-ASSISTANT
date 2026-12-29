@@ -98,14 +98,14 @@ def normalize_identifier(value: str) -> tuple[str, str]:
             return v, "email"
         raise HTTPException(
             status_code=400,
-            detail="Invalid Email ID. Please enter a valid email (e.g., name@gmail.com)."
+            detail="Invalid Email ID. Please enter a valid email address (e.g., name@gmail.com)."
         )
     digits = re.sub(r"\D", "", v)
     if len(digits) == 10 or (len(digits) == 12 and digits.startswith("91")):
         return digits[-10:], "phone"
     raise HTTPException(
         status_code=400,
-        detail="Invalid Phone Number. Please enter a valid 10-digit phone number."
+        detail="Invalid Phone Number. Please enter a valid 10-digit mobile number."
     )
 
 def send_email_otp(to_email: str, otp: str):
@@ -320,7 +320,7 @@ def admin_stats(admin_email: str, db=Depends(get_db)):
 def require_user(authorization: str = Header(default=""), db=Depends(get_db)):
     token = authorization.replace("Bearer ", "").strip()
     if not token:
-        raise HTTPException(401, "Please login first.")
+        raise HTTPException(401, "Please login first to continue.")
     # First check new JWT token
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
@@ -339,20 +339,22 @@ def require_user(authorization: str = Header(default=""), db=Depends(get_db)):
 # --- FILE ANALYZE & GENERATE ---
 @app.post("/api/analyze")
 async def analyze(file: UploadFile = File(...), question: str = Form("Describe and analyze this file.")):
+    if not question or not question.strip():
+        raise HTTPException(400, "Please enter a prompt or question so the AI knows what to analyze.")
     original = Path(file.filename or "upload").name
     suffix = Path(original).suffix.lower()
     if suffix not in ALLOWED:
-        raise HTTPException(400, f"Unsupported file type: {suffix or 'unknown'}")
+        raise HTTPException(400, f"Unsupported file type: {suffix or 'unknown'}. Please upload a valid document, image, audio, or video file.")
     stored = UPLOAD_DIR / f"{uuid.uuid4().hex}_{original}"
     try:
         with stored.open("wb") as out:
             shutil.copyfileobj(file.file, out)
-        answer = await analyze_upload(stored, original, question or "Analyze this file.")
+        answer = await analyze_upload(stored, original, question.strip())
         return {"filename": original, "file_type": suffix, "answer": answer}
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
-        raise HTTPException(500, f"Analysis failed: {e}")
+        raise HTTPException(500, f"Analysis failed. Please try again. Details: {e}")
     finally:
         stored.unlink(missing_ok=True)
 
@@ -360,14 +362,15 @@ async def analyze(file: UploadFile = File(...), question: str = Form("Describe a
 async def generate(
     prompt: str = Form(...),
     output_type: str = Form(...),
+    analysis_context: str = Form(""),
     source_file: UploadFile | None = File(None)
 ):
-    if not prompt.strip():
-        raise HTTPException(400, "Please enter instructions for the output.")
+    if not prompt or not prompt.strip():
+        raise HTTPException(400, "Prompt cannot be empty. Please describe what the new file should contain.")
     allowed_outputs = {"xlsx", "csv", "docx", "pdf", "txt", "html", "audio", "image"}
     output_type = output_type.lower().strip()
     if output_type not in allowed_outputs:
-        raise HTTPException(400, "Unsupported output type.")
+        raise HTTPException(400, f"Unsupported output type: {output_type}. Please choose a valid format.")
     context = prompt.strip()
     temp = None
     try:
@@ -375,18 +378,20 @@ async def generate(
             name = Path(source_file.filename).name
             ext = Path(name).suffix.lower()
             if ext not in ALLOWED:
-                raise HTTPException(400, f"Unsupported source file: {ext}")
+                raise HTTPException(400, f"Unsupported source file type: {ext}")
             temp = UPLOAD_DIR / f"{uuid.uuid4().hex}_{name}"
             with temp.open("wb") as out:
                 shutil.copyfileobj(source_file.file, out)
             analysis = await analyze_upload(
                 temp, name,
-                "Extract all useful information and data from this file. Preserve numbers, dates, names and table structure. " + prompt
+                "Extract all useful information and data from this file. Preserve numbers, dates, names and table structure. " + prompt.strip()
             )
-            context = f"USER INSTRUCTIONS:\n{prompt}\n\nEXTRACTED SOURCE INFORMATION:\n{analysis}"
+            context = f"USER INSTRUCTIONS:\n{prompt.strip()}\n\nEXTRACTED SOURCE INFORMATION:\n{analysis}"
+        if analysis_context and analysis_context.strip():
+            context += f"\n\nPREVIOUS ANALYSIS RESULT:\n{analysis_context.strip()}"
         content_prompt = (
             "You are an assistant preparing content for a downloadable file. "
-            "Follow the user's request. Use the source information when supplied. "
+            "Follow the user's request. Use the source information and previous analysis when supplied. "
             "Do not invent factual values; mark missing values as Not provided. "
             "For spreadsheet requests, output a clean table with a header row and "
             "one record per row, using pipe (|) separators. Return only the content.\n\n"
@@ -395,7 +400,7 @@ async def generate(
         content = generate_text(content_prompt)
         result = create_artifact(content, output_type, OUTPUT_DIR)
         return {
-            "message": "Generated successfully",
+            "message": "File generated successfully.",
             "filename": result.name,
             "download_url": f"/api/download/{result.name}",
             "output_type": output_type,
@@ -403,7 +408,7 @@ async def generate(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(500, f"Generation failed: {e}")
+        raise HTTPException(500, f"File generation failed. Please try again. Details: {e}")
     finally:
         if temp:
             temp.unlink(missing_ok=True)
@@ -413,7 +418,7 @@ def download(filename: str):
     safe_name = Path(filename).name
     path = OUTPUT_DIR / safe_name
     if not path.is_file():
-        raise HTTPException(404, "Generated file not found. Generate it again.")
+        raise HTTPException(404, "Generated file not found. Please generate it again.")
     return FileResponse(path, filename=safe_name)
 
 # --- CHAT ---
@@ -424,7 +429,7 @@ class ChatRequest(BaseModel):
 @app.post("/api/chat")
 async def chat_endpoint(req: ChatRequest):
     if not req.prompt or not req.prompt.strip():
-        raise HTTPException(400, "Prompt cannot be empty.")
+        raise HTTPException(400, "Please enter a message before sending.")
     try:
         # Limit chat history to last 8 messages for faster Gemini responses
         recent_history = (req.history or [])[-8:]
@@ -433,7 +438,7 @@ async def chat_endpoint(req: ChatRequest):
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
-        raise HTTPException(500, f"Chat failed: {e}")
+        raise HTTPException(500, f"Chat request failed. Please try again. Details: {e}")
 
 # --- CUSTOM DOCX & CONVERT TEXT ---
 class CustomDocRequest(BaseModel):
@@ -447,7 +452,7 @@ class CustomDocRequest(BaseModel):
 @app.post("/api/export-custom-doc")
 async def export_custom_doc(req: CustomDocRequest):
     if not req.content or not req.content.strip():
-        raise HTTPException(400, "Content cannot be empty.")
+        raise HTTPException(400, "Document content cannot be empty. Please add text before exporting.")
     try:
         filename = f"custom_{uuid.uuid4().hex[:8]}.docx"
         output_path = OUTPUT_DIR / filename
@@ -466,7 +471,7 @@ async def export_custom_doc(req: CustomDocRequest):
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
     except Exception as e:
-        raise HTTPException(500, f"Document export failed: {e}")
+        raise HTTPException(500, f"Document export failed. Please try again. Details: {e}")
 
 class ConvertTextRequest(BaseModel):
     text: str
@@ -475,21 +480,21 @@ class ConvertTextRequest(BaseModel):
 @app.post("/api/convert-text")
 async def convert_text_endpoint(req: ConvertTextRequest):
     if not req.text or not req.text.strip():
-        raise HTTPException(400, "No text provided to convert.")
+        raise HTTPException(400, "No text provided to convert. Please analyze a file first.")
     allowed_outputs = {"xlsx", "csv", "docx", "pdf", "txt", "html", "audio", "image"}
     kind = req.output_type.lower().strip()
     if kind not in allowed_outputs:
-        raise HTTPException(400, f"Unsupported output type: {kind}")
+        raise HTTPException(400, f"Unsupported output type: {kind}. Please choose a valid format.")
     try:
         result = create_artifact(req.text.strip(), kind, OUTPUT_DIR)
         return {
-            "message": "Converted successfully",
+            "message": "Converted successfully.",
             "filename": result.name,
             "download_url": f"/api/download/{result.name}",
             "output_type": kind,
         }
     except Exception as e:
-        raise HTTPException(500, f"Conversion failed: {e}")
+        raise HTTPException(500, f"Conversion failed. Please try again. Details: {e}")
 
 # --- FILE HISTORY ---
 class FileHistoryRequest(BaseModel):
@@ -518,13 +523,15 @@ async def analyze_offline_endpoint(
     file: UploadFile = File(...),
     prompt: str = Form("Summarize this file"),
 ):
+    if not file or not file.filename:
+        raise HTTPException(400, "Please upload a file before running Offline Analysis.")
     temp_path = OUTPUT_DIR / f"offline_{file.filename}"
     try:
         temp_path.write_bytes(await file.read())
-        answer = analyze_offline(temp_path, prompt)
+        answer = analyze_offline(temp_path, prompt or "Summarize this file")
         return {"answer": answer, "mode": "offline", "filename": file.filename}
     except Exception as e:
-        raise HTTPException(500, f"Offline analysis failed: {e}")
+        raise HTTPException(500, f"Offline analysis failed. Please try again. Details: {e}")
     finally:
         if temp_path.exists():
             temp_path.unlink()
@@ -550,7 +557,7 @@ async def new_session(req: NewSessionRequest, user=Depends(require_user)):
 async def read_session(session_id: int, user=Depends(require_user)):
     msgs = get_chat_messages(user["id"], session_id)
     if msgs is None:
-        raise HTTPException(404, "Chat session not found")
+        raise HTTPException(404, "Chat session not found.")
     return {"messages": msgs}
 
 @app.post("/api/chat-sessions/{session_id}/messages")
@@ -565,7 +572,9 @@ async def remove_session(session_id: int, user=Depends(require_user)):
 
 # --- PROFILE ---
 class ProfileRequest(BaseModel):
+    username: str = ""
     full_name: str = ""
+    education: str = ""
     headline: str = ""
     location: str = ""
     bio: str = ""
@@ -580,4 +589,4 @@ async def read_profile(user=Depends(require_user)):
 @app.put("/api/profile")
 async def update_profile(req: ProfileRequest, user=Depends(require_user)):
     save_user_profile(user["id"], req.model_dump())
-    return {"message": "Profile updated", "profile": get_user_profile(user["id"])}
+    return {"message": "Profile updated successfully.", "profile": get_user_profile(user["id"])}

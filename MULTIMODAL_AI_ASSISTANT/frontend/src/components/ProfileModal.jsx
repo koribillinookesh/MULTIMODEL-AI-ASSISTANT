@@ -10,10 +10,18 @@ const THEMES = [
   { id: 'purple', name: 'Royal Purple', bg: '#faf5ff', accent: '#7c3aed' },
 ]
 
-export default function ProfileModal({ username, onClose, onSwitchAccount, onLogout }) {
+export default function ProfileModal({
+  username,
+  onClose,
+  onProfileUpdate,
+  onSwitchAccount,
+  onLogout,
+}) {
   const [activeTab, setActiveTab] = useState('profile')
+  const [displayUsername, setDisplayUsername] = useState('')
   const [fullName, setFullName] = useState('')
   const [education, setEducation] = useState('')
+  const [isEditing, setIsEditing] = useState(true)
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState('')
   const [theme, setTheme] = useState(() => localStorage.getItem('app_theme') || 'myntra')
@@ -21,10 +29,20 @@ export default function ProfileModal({ username, onClose, onSwitchAccount, onLog
   useEffect(() => {
     fetchProfile().then((res) => {
       if (res?.profile) {
-        setFullName(res.profile.full_name || '')
-        setEducation(res.profile.bio || '')
+        const savedUser = res.profile.username || ''
+        const savedName = res.profile.full_name || ''
+        const savedEdu = res.profile.education || res.profile.bio || ''
+
+        setDisplayUsername(savedUser)
+        setFullName(savedName)
+        setEducation(savedEdu)
+
+        // If profile already has saved details, show summary view with Edit button
+        if (savedUser || savedName || savedEdu) {
+          setIsEditing(false)
+        }
       }
-    })
+    }).catch(() => {})
   }, [])
 
   const applyTheme = (themeId) => {
@@ -35,19 +53,30 @@ export default function ProfileModal({ username, onClose, onSwitchAccount, onLog
 
   const handleSaveProfile = async (e) => {
     e.preventDefault()
+    if (!displayUsername.trim() && !fullName.trim()) {
+      setMsg('Please enter at least a Username or Full Name.')
+      return
+    }
     setSaving(true)
     setMsg('')
+    const payload = {
+      username: displayUsername.trim(),
+      full_name: fullName.trim(),
+      education: education.trim(),
+      bio: education.trim(),
+      headline: '',
+      location: '',
+      skills: '',
+      github_url: '',
+      linkedin_url: '',
+    }
     try {
-      await updateProfile({
-        full_name: fullName,
-        bio: education,
-        headline: '',
-        location: '',
-        skills: '',
-        github_url: '',
-        linkedin_url: '',
-      })
+      await updateProfile(payload)
       setMsg('Profile saved successfully!')
+      setIsEditing(false)
+      if (onProfileUpdate) {
+        onProfileUpdate(payload)
+      }
     } catch {
       setMsg('Failed to save profile. Please try again.')
     } finally {
@@ -65,6 +94,8 @@ export default function ProfileModal({ username, onClose, onSwitchAccount, onLog
     background: activeTab === id ? '#e72744' : '#f3f4f6',
     color: activeTab === id ? '#ffffff' : '#374151',
   })
+
+  const headerName = fullName.trim() || displayUsername.trim() || username
 
   return (
     <div
@@ -104,7 +135,7 @@ export default function ProfileModal({ username, onClose, onSwitchAccount, onLog
             paddingBottom: 12,
           }}
         >
-          <h3 style={{ margin: 0, fontSize: 18 }}>👤 {username}</h3>
+          <h3 style={{ margin: 0, fontSize: 18 }}>👤 {headerName}</h3>
           <button
             type="button"
             onClick={onClose}
@@ -138,37 +169,134 @@ export default function ProfileModal({ username, onClose, onSwitchAccount, onLog
 
         {/* 1. PROFILE TAB */}
         {activeTab === 'profile' && (
-          <form onSubmit={handleSaveProfile} style={{ display: 'grid', gap: 14 }}>
-            <div>
-              <label style={{ fontSize: 12, fontWeight: 700, display: 'block', marginBottom: 6 }}>
-                FULL NAME
-              </label>
-              <input
-                type="text"
-                placeholder="Enter your full name"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-              />
-            </div>
+          <div style={{ display: 'grid', gap: 16 }}>
+            {isEditing ? (
+              <form onSubmit={handleSaveProfile} style={{ display: 'grid', gap: 14 }}>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 700, display: 'block', marginBottom: 6 }}>
+                    USERNAME (Shown in top-right navbar)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g., nookesh_k"
+                    value={displayUsername}
+                    onChange={(e) => setDisplayUsername(e.target.value)}
+                  />
+                </div>
 
-            <div>
-              <label style={{ fontSize: 12, fontWeight: 700, display: 'block', marginBottom: 6 }}>
-                EDUCATION DETAILS
-              </label>
-              <textarea
-                rows={4}
-                placeholder="e.g., B.Tech CSE (Data Science), College Name, Batch & CGPA"
-                value={education}
-                onChange={(e) => setEducation(e.target.value)}
-              />
-            </div>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 700, display: 'block', marginBottom: 6 }}>
+                    FULL NAME
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Enter your full name"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                  />
+                </div>
 
-            {msg && <div style={{ color: '#155e34', fontSize: 13, fontWeight: 600 }}>{msg}</div>}
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 700, display: 'block', marginBottom: 6 }}>
+                    EDUCATION DETAILS
+                  </label>
+                  <textarea
+                    rows={4}
+                    placeholder="e.g., B.Tech CSE (Data Science), College Name, Batch & CGPA"
+                    value={education}
+                    onChange={(e) => setEducation(e.target.value)}
+                  />
+                </div>
 
-            <button type="submit" className="primary" disabled={saving}>
-              {saving ? 'Saving...' : 'Save Profile'}
-            </button>
-          </form>
+                {msg && (
+                  <div
+                    style={{
+                      color: msg.includes('Failed') || msg.includes('Please') ? '#b91c1c' : '#155e34',
+                      fontSize: 13,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {msg}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <button type="submit" className="primary" disabled={saving} style={{ flex: 1 }}>
+                    {saving ? 'Saving...' : 'Save Profile'}
+                  </button>
+                  {(displayUsername || fullName || education) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsEditing(false)
+                        setMsg('')
+                      }}
+                      style={{
+                        padding: '10px 16px',
+                        borderRadius: 6,
+                        border: '1px solid #d1d5db',
+                        background: '#f3f4f6',
+                        color: '#374151',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </form>
+            ) : (
+              <div
+                style={{
+                  padding: 16,
+                  background: '#f9f9fa',
+                  borderRadius: 10,
+                  border: '1px solid #e7e7e8',
+                  display: 'grid',
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: '#696b79' }}>USERNAME</div>
+                  <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                    {displayUsername || 'Not provided'}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: '#696b79' }}>FULL NAME</div>
+                  <div style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
+                    {fullName || 'Not provided'}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: '#696b79' }}>EDUCATION DETAILS</div>
+                  <div style={{ fontSize: 14, whiteSpace: 'pre-wrap', marginTop: 2, lineHeight: 1.5 }}>
+                    {education || 'Not provided'}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: '#696b79' }}>LOGIN ID</div>
+                  <div style={{ fontSize: 13, color: '#56575d', marginTop: 2 }}>{username}</div>
+                </div>
+
+                {msg && (
+                  <div style={{ color: '#155e34', fontSize: 13, fontWeight: 600 }}>{msg}</div>
+                )}
+
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    setIsEditing(true)
+                    setMsg('')
+                  }}
+                >
+                  Edit Profile
+                </button>
+              </div>
+            )}
+          </div>
         )}
 
         {/* 2. SETTINGS TAB (Live Web Page Color Themes) */}
@@ -218,6 +346,26 @@ export default function ProfileModal({ username, onClose, onSwitchAccount, onLog
         {/* 3. HELP CENTER TAB */}
         {activeTab === 'help' && (
           <div style={{ display: 'grid', gap: 12, fontSize: 13.5, lineHeight: 1.6, color: '#3e3f45' }}>
+            {/* Importance of File Analyzer Card */}
+            <div
+              style={{
+                padding: 14,
+                background: '#eff6ff',
+                borderRadius: 8,
+                border: '1px solid #bfdbfe',
+              }}
+            >
+              <strong style={{ color: '#1e3a8a', fontSize: 14 }}>
+                ⭐ Importance of File Analyzer
+              </strong>
+              <ul style={{ margin: '8px 0 0 0', paddingLeft: 18, color: '#1e40af' }}>
+                <li><strong>Instant Multi-Format Analysis:</strong> Supports PDF, Word, Excel, CSV, images, audio, and video files in one place.</li>
+                <li><strong>Online + Offline Mode:</strong> Analyze documents with AI accuracy online or get quick summaries offline without internet/API keys.</li>
+                <li><strong>One-Click File Generation:</strong> Convert analyzed insights directly into downloadable .xlsx, .docx, .pdf, or .csv reports.</li>
+                <li><strong>Time-Saving Automation:</strong> Reduces manual reading, data extraction, and formatting work into seconds.</li>
+              </ul>
+            </div>
+
             <div style={{ padding: 12, background: '#f9f9fa', borderRadius: 8, border: '1px solid #e7e7e8' }}>
               <strong>1. File Analyzer (Online & Offline)</strong>
               <p style={{ margin: '4px 0 0 0', color: '#56575d' }}>
@@ -233,7 +381,7 @@ export default function ProfileModal({ username, onClose, onSwitchAccount, onLog
             <div style={{ padding: 12, background: '#f9f9fa', borderRadius: 8, border: '1px solid #e7e7e8' }}>
               <strong>3. Document Editor</strong>
               <p style={{ margin: '4px 0 0 0', color: '#56575d' }}>
-                Click <em>Open in Doc Editor</em> on any chatbot answer to edit the text neatly before exporting or saving.
+                Click <em>Open in Doc Editor</em> on any chatbot answer to edit the clean text neatly before exporting or saving.
               </p>
             </div>
             <div style={{ padding: 12, background: '#f9f9fa', borderRadius: 8, border: '1px solid #e7e7e8' }}>
